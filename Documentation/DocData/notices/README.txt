@@ -1,0 +1,1 @@
+This manual uses CyDoc 0.2.0 (MIT). marked, Prism and esbuild are MIT-licensed generation tools. Their complete notices accompany this file. CyNRC uses the separate MIT license supplied at the repository root.

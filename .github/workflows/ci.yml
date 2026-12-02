@@ -4,6 +4,10 @@ on:
   push:
     branches: [ main, master ]
   pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
 
 jobs:
   cpu-headless:
@@ -25,6 +29,8 @@ jobs:
         with:
           repository: ${{ github.repository_owner }}/CyNNL
           path: CyNNL
+          token: ${{ secrets.CYNNL_READ_TOKEN || github.token }}
+          persist-credentials: false
 
       - name: Install Ninja (Linux)
         if: runner.os == 'Linux'
@@ -61,6 +67,8 @@ jobs:
         with:
           repository: ${{ github.repository_owner }}/CyNNL
           path: CyNNL
+          token: ${{ secrets.CYNNL_READ_TOKEN || github.token }}
+          persist-credentials: false
 
       - name: Install Ninja & Mesa Lavapipe
         run: |

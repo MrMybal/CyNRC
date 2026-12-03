@@ -10,7 +10,7 @@ struct PrepareBootstrapPC {
     uint maxRecords;
     uint maxVertices;
     uint allowBootstrap;
-    uint pad0;
+    uint minTrainSteps;   // bootstrap only once the cache has applied >= minTrainSteps optimizer steps
 }; // 64 bytes
 
 [[vk::push_constant]]
@@ -23,6 +23,7 @@ ConstantBuffer<PrepareBootstrapPC> pc;
 [[vk::binding(4, 0)]] RWStructuredBuffer<uint>         gRecToBootIdx;
 [[vk::binding(5, 0)]] RWStructuredBuffer<float>        gBootInputs;
 [[vk::binding(6, 0)]] RWStructuredBuffer<uint>         gBootCount;
+[[vk::binding(7, 0)]] StructuredBuffer<uint>           gTrainState; // VkNetwork::trainStateBuffer(0)
 
 [shader("compute")]
 [numthreads(64, 1, 1)]
@@ -35,8 +36,10 @@ public void mainPrepareBootstrap(uint3 dtid : SV_DispatchThreadID) {
 
     uint vtxCount = min(gVertexCount[0], pc.maxVertices);
     NrcTrainRecord rec = gRecords[r];
+    // The optimizer step count lives on the GPU (CyNNL 0.3): empty or non-finite steps do not count.
+    bool cacheTrained = gTrainState[CYNNL_TRAIN_STATE_MLP_STEP] >= pc.minTrainSteps;
 
-    if (pc.allowBootstrap != 0u &&
+    if (pc.allowBootstrap != 0u && cacheTrained &&
         (rec.flags & CYNRC_RECORD_FLAG_HAS_BOOTSTRAP) != 0u &&
         rec.terminalVertex < vtxCount)
     {

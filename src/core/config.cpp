@@ -3,7 +3,11 @@
 
 #include "cynrc/core/config.hpp"
 
+#include "cynnl/version.hpp"
+
 #include <cmath>
+
+static_assert(CYNNL_VERSION >= 300, "CyNRC requires CyNNL 0.3.0 or newer");
 
 namespace cynrc {
 
@@ -141,6 +145,10 @@ cynnl::NetworkConfig buildCynnlNetworkConfig(const NrcConfig& cfg) {
     net.mlp.hiddenActivation = cynnl::Activation::ReLU;
     net.mlp.outputActivation = cfg.outputActivation;
     net.mlp.useBias = true;
+    // Start with predicted radiance near 0 even for unit-magnitude analytic encodings (TriangleWave):
+    // avoids an initial bootstrap blow-up. Applied identically by CpuNetwork::create,
+    // VkNetwork::create and VkNetwork::reinitialize.
+    net.mlp.outputLayerInitScale = kNrcOutputLayerInitScale;
 
     net.loss = cynnl::LossType::RelativeL2;
     net.lossEpsilon = cfg.lossEpsilon;

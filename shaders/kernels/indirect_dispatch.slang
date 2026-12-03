@@ -25,18 +25,3 @@ public void mainBuildIndirectDispatch() {
     gDispatchCmd[pc.dstOffsetU32 + 1u] = 1u;
     gDispatchCmd[pc.dstOffsetU32 + 2u] = 1u;
 }
-
-// Reuses the exact same 4-uint PC layout:
-//   maxItems       = maxTotalItems
-//   workgroupSize  = chunkSize
-//   countOffsetU32 = chunkOffset
-//   dstOffsetU32   = dstChunkCountOffsetU32
-[shader("compute")]
-[numthreads(1, 1, 1)]
-public void mainBuildChunkCount() {
-    uint total = min(gItemCount[0], pc.maxItems);
-    uint offset = pc.countOffsetU32;
-    uint chunkSize = pc.workgroupSize;
-    uint rem = (total > offset) ? min(total - offset, chunkSize) : 0u;
-    gDispatchCmd[pc.dstOffsetU32] = rem;
-}

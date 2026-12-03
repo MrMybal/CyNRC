@@ -1,4 +1,4 @@
-cmake_minimum_required(VERSION 3.22)
+cmake_minimum_required(VERSION 3.23)
 
 project(CyNRC
     VERSION 0.1.0
@@ -18,9 +18,11 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
-list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake")
-include(ImportCyNNL)
-include(FetchDeps)
+# CyNRC modules are included by path, never through CMAKE_MODULE_PATH: CyNNL 0.3 (a subproject in
+# add_subdirectory mode) resolves its own include(FetchDeps) / include(SlangCompile) through the
+# inherited CMAKE_MODULE_PATH, so a cmake/FetchDeps.cmake of ours on that path would shadow CyNNL's.
+include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/ImportCyNNL.cmake")
+include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/FetchDeps.cmake")
 
 # ---------------------------------------------------------------------------
 # Warning / optimization flags helper
@@ -67,6 +69,15 @@ endif()
 # ---------------------------------------------------------------------------
 # Tests
 # ---------------------------------------------------------------------------
+# The Vulkan tests and benchmarks create their device with cynnl::vk_headless, which CyNNL only
+# provides when it is built as a subproject (it is not part of the installed package).
+set(CYNRC_HAS_VK_HEADLESS FALSE)
+if(TARGET cynnl::vk_headless)
+    set(CYNRC_HAS_VK_HEADLESS TRUE)
+elseif(CYNRC_ENABLE_VULKAN AND (CYNRC_BUILD_TESTS OR CYNRC_BUILD_BENCHMARKS))
+    message(STATUS "CyNRC: cynnl::vk_headless unavailable (installed CyNNL package): Vulkan tests and benchmarks are skipped")
+endif()
+
 if(CYNRC_BUILD_TESTS)
     enable_testing()
 
@@ -80,7 +91,7 @@ if(CYNRC_BUILD_TESTS)
     cynrc_configure_target(cynrc-tests-cpu)
     add_test(NAME cynrc-tests-cpu COMMAND cynrc-tests-cpu)
 
-    if(CYNRC_ENABLE_VULKAN AND TARGET cynrc::vk AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/vulkan/CMakeLists.txt")
+    if(CYNRC_ENABLE_VULKAN AND TARGET cynrc::vk AND CYNRC_HAS_VK_HEADLESS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/vulkan/CMakeLists.txt")
         add_subdirectory(tests/vulkan)
     endif()
 endif()
@@ -88,6 +99,6 @@ endif()
 # ---------------------------------------------------------------------------
 # Benchmarks (Phase 3)
 # ---------------------------------------------------------------------------
-if(CYNRC_BUILD_BENCHMARKS AND CYNRC_ENABLE_VULKAN AND TARGET cynrc::vk AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/bench/CMakeLists.txt")
+if(CYNRC_BUILD_BENCHMARKS AND CYNRC_ENABLE_VULKAN AND TARGET cynrc::vk AND CYNRC_HAS_VK_HEADLESS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/bench/CMakeLists.txt")
     add_subdirectory(bench)
 endif()

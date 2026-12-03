@@ -5,6 +5,7 @@
 
 #include "cynnl/vk/buffer.hpp"
 #include "cynnl/vk/context.hpp"
+#include "cynnl/vk/headless_host.hpp"
 
 #include <algorithm>
 #include <memory>
@@ -13,8 +14,11 @@
 
 namespace cynrc::vk::test {
 
-// Host-side Vulkan 1.3 fixture that OWNS VkInstance & VkDevice and injects a
-// non-owning ExternalVkContext into cynnl::vk::VkContext.
+// Host-side Vulkan 1.3 fixture built on cynnl::vk::HeadlessHost: it owns VkInstance & VkDevice,
+// enables what cynnl::vk::queryDeviceRequirements() reports and hands the enabled feature chain to
+// the non-owning cynnl::vk::VkContext. Environment: CYNRC_VK_DEVICE / CYNNL_VK_DEVICE (device name
+// filter), CYNNL_VK_VALIDATION=1 (Khronos validation + synchronization validation),
+// CYNNL_VK_DISABLE=coopmat,coopvec,dp4a,atomics,push,bda,sgsc (exercise the fallbacks).
 class VkTestHarness {
 public:
     VkTestHarness() = default;
@@ -29,17 +33,21 @@ public:
     void shutdown() noexcept;
 
     [[nodiscard]] bool ok() const noexcept { return initialized_; }
-    [[nodiscard]] const cynnl::vk::VkContext& ctx() const noexcept { return *cynnlCtx_; }
-    [[nodiscard]] VkQueue queue() const noexcept { return computeQueue_; }
-    [[nodiscard]] VkCommandPool commandPool() const noexcept { return cmdPool_; }
+    [[nodiscard]] const cynnl::vk::VkContext& ctx() const noexcept { return host_->ctx(); }
+    [[nodiscard]] VkQueue queue() const noexcept { return host_->queue(); }
+    [[nodiscard]] VkCommandPool commandPool() const noexcept { return host_->commandPool(); }
     [[nodiscard]] const std::string& initError() const noexcept { return initError_; }
+    // Validation messages reported since start-up (0 when CYNNL_VK_VALIDATION is not set).
+    [[nodiscard]] uint32_t validationErrorCount() const noexcept {
+        return host_ ? host_->validationErrorCount() : 0u;
+    }
 
     template <typename T>
     cynnl::vk::GpuBuffer makeHostStorageBuffer(const std::vector<T>& data,
                                                VkBufferUsageFlags extraUsage = 0u) const {
         const VkDeviceSize bytes = std::max<VkDeviceSize>(16u, data.size() * sizeof(T));
         auto res = cynnl::vk::GpuBuffer::create(
-            *cynnlCtx_, bytes,
+            ctx(), bytes,
             VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT |
                 VK_BUFFER_USAGE_TRANSFER_DST_BIT | extraUsage,
             VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
@@ -55,11 +63,23 @@ public:
 
     cynnl::vk::GpuBuffer makeEmptyHostStorageBuffer(VkDeviceSize bytes) const {
         auto res = cynnl::vk::GpuBuffer::create(
-            *cynnlCtx_, std::max<VkDeviceSize>(16u, bytes),
+            ctx(), std::max<VkDeviceSize>(16u, bytes),
             VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT |
                 VK_BUFFER_USAGE_TRANSFER_DST_BIT,
             VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
         return res.ok() ? std::move(res.value()) : cynnl::vk::GpuBuffer{};
+    }
+
+    // Records with `rec` (VkCommandBuffer -> cynnl::Status, the CyNNL 0.3 record* convention), then
+    // submits and waits. A recording error is returned first (cynnl::vk::submitOneShot takes a void
+    // callback and cannot cancel, so the partial command buffer is still submitted: tests only).
+    template <typename F>
+    cynnl::Status recordAndSubmit(F&& rec) const {
+        cynnl::Status recSt = cynnl::Status::success();
+        auto st = cynnl::vk::submitOneShot(ctx(), queue(), commandPool(), [&](VkCommandBuffer cmd) {
+            recSt = rec(cmd);
+        });
+        return recSt.ok() ? st : recSt;
     }
 
     template <typename T>
@@ -68,9 +88,9 @@ public:
         auto stg = makeHostStorageBuffer(src);
         if (!stg.valid()) return false;
         const VkDeviceSize bytes = src.size() * sizeof(T);
-        auto st = cynnl::vk::submitOneShot(*cynnlCtx_, computeQueue_, cmdPool_, [&](VkCommandBuffer cmd) {
+        auto st = cynnl::vk::submitOneShot(ctx(), queue(), commandPool(), [&](VkCommandBuffer cmd) {
             VkBufferCopy cp{0u, dst.offset, bytes};
-            cynnlCtx_->table().vkCmdCopyBuffer(cmd, stg.handle(), dst.buffer, 1u, &cp);
+            ctx().table().vkCmdCopyBuffer(cmd, stg.handle(), dst.buffer, 1u, &cp);
         });
         return st.ok();
     }
@@ -82,9 +102,9 @@ public:
         const VkDeviceSize bytes = count * sizeof(T);
         auto stg = makeEmptyHostStorageBuffer(bytes);
         if (!stg.valid()) return {};
-        auto st = cynnl::vk::submitOneShot(*cynnlCtx_, computeQueue_, cmdPool_, [&](VkCommandBuffer cmd) {
+        auto st = cynnl::vk::submitOneShot(ctx(), queue(), commandPool(), [&](VkCommandBuffer cmd) {
             VkBufferCopy cp{src.offset, 0u, bytes};
-            cynnlCtx_->table().vkCmdCopyBuffer(cmd, src.buffer, stg.handle(), 1u, &cp);
+            ctx().table().vkCmdCopyBuffer(cmd, src.buffer, stg.handle(), 1u, &cp);
         });
         if (!st.ok()) return {};
         (void)stg.downloadHost(out.data(), bytes);
@@ -94,13 +114,7 @@ public:
 private:
     bool initialized_ = false;
     std::string initError_;
-    VkInstance instance_ = VK_NULL_HANDLE;
-    VkPhysicalDevice physicalDevice_ = VK_NULL_HANDLE;
-    VkDevice device_ = VK_NULL_HANDLE;
-    uint32_t computeQueueFamily_ = 0u;
-    VkQueue computeQueue_ = VK_NULL_HANDLE;
-    VkCommandPool cmdPool_ = VK_NULL_HANDLE;
-    std::unique_ptr<cynnl::vk::VkContext> cynnlCtx_;
+    std::unique_ptr<cynnl::vk::HeadlessHost> host_;
 };
 
 } // namespace cynrc::vk::test

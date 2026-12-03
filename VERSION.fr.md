@@ -12,9 +12,9 @@ Distribution des sources. Cette version identifie la bibliothèque C++ dans `CMa
 
 ## Limites actuelles
 
-- CyNNL est une dépendance source obligatoire. CMake ne fournit pas encore de paquet install/export.
+- CyNNL 0.3.0 ou plus récent est obligatoire, en dépôt source voisin (par défaut) ou en paquet installé (`CYNRC_USE_INSTALLED_CYNNL=ON`). CyNRC ne fournit pas encore lui-même de paquet install/export.
 - Les chemins Vulkan dépendent du pilote, des fonctions activées par l’hôte et du backend CyNNL choisi. Les vecteurs coopératifs sont optionnels.
-- La synchronisation des poids inline effectue un aller-retour CPU et expose un instantané. Actualisez-le lorsque des poids d’entraînement plus récents sont nécessaires.
+- Les shaders inline lient les tampons d’entraînement vivants de CyNNL (contrat inline CyNNL) : ni copie ni synchronisation au-delà d’une barrière après l’entraînement.
 - L’hôte gère le rendu, la durée de vie des ressources, la soumission des files et la synchronisation avec ses passes et images en vol.
 - Les mesures de performance et de qualité décrivent la charge fournie, sans couvrir toutes les scènes ni tous les GPU.
 - Téléchargez le dépôt complet puis ouvrez `Documentation/Documentation.html` localement. La vue des sources GitHub n’exécute pas la documentation HTML.

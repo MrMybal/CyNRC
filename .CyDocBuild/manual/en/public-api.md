@@ -5,7 +5,7 @@ description: Public headers, core session operations, Vulkan recording and share
 section: Reference
 kind: api
 order: 20
-revision: 1
+revision: 2
 ---
 
 ## CPU session {#cpu}
@@ -45,7 +45,7 @@ This example checks construction and querying; a new model has not learned scene
 
 ## Vulkan session {#vulkan}
 
-Include `cynrc/vk/session.hpp`. `VkNrcSession::create(const VkContext&, const VkNrcCreateInfo&)` returns a movable, noncopyable session. Its context is non-owning. Creation, upload/download, reset and inline synchronization report errors through `Result` or `Status`; recording methods return `void` and require correctly sized, synchronized resources.
+Include `cynrc/vk/session.hpp`. `VkNrcSession::create(const VkContext&, const VkNrcCreateInfo&)` returns a movable, noncopyable session. Its context is non-owning. Every method reports errors through `Result` or `Status`, recording methods included: do not submit a command buffer whose recording failed. Recording still requires correctly synchronized resources.
 
 | Method | Purpose |
 | --- | --- |
@@ -53,12 +53,15 @@ Include `cynrc/vk/session.hpp`. `VkNrcSession::create(const VkContext&, const Vk
 | `recordResolveQueries(cmd, hdrFramebuffer, maxPixels, useEma, useAtomicAccum, profiler, tsBaseIdx)` | Resolves Mode 1 queries into a `float4` pixel buffer |
 | `recordTrain(cmd, stepsOverride, profiler, tsBaseIdx)` | Resolves targets and records optimization steps |
 | `recordResolveTrainingOnly(cmd, allowBootstrap, profiler, tsBaseIdx)` | Resolves targets without optimization |
-| `syncInlineWeights(queue, pool, useEma)` / `inlineWeights()` | Creates and exposes a snapshot for inline shaders |
-| `recordInlineEval(cmd, samplesBuf, outRadBuf, sampleCount, preferCoopVec)` | Evaluates `NrcQuery` samples into `float4` radiance |
+| `beginFrame(slot)` | Selects the frame slot when `maxFramesInFlight` is set |
+| `inlineWeights(useEma)` | Returns the live CyNNL buffers and descriptor for inline shaders |
+| `recordInlineEval(cmd, samplesBuf, outRadBuf, sampleCount, preferCoopVec, useEma)` | Evaluates `NrcQuery` samples into `float4` radiance |
 | `recordRasterGi(cmd, gbuf, indirectGiOut, useEma, profiler, tsBaseIdx)` | Resolves G-buffer inputs and reconstructs raster GI |
 | `uploadFromCpu(queue, pool, cpu)` / `downloadToCpu(queue, pool, cpu)` | Transfers compatible session network state |
 | `resetCache(queue, pool, newSeed)` | Reinitializes GPU cache state |
-| `readLastLoss(queue, pool)` | Reads the last loss as `Result<float>`; requires synchronization |
+| `readLastLoss(queue, pool)` | Reads the last loss as `Result<float>`; synchronous |
+| `readTotalTrainSteps(queue, pool)` / `readTrainState(queue, pool)` | Reads the optimizer step counter or the CyNNL train state; synchronous |
+| `recordLossReadback(cmd, dst)` | Copies the last loss into `dst` without waiting |
 
 Optional profiling uses four timestamp slots starting at `tsBaseIdx` for each documented profiled pass. Accessor slices refer to session-owned buffers; do not destroy them independently.
 
@@ -79,4 +82,4 @@ Canonical input contains 16 floats: normalized position [0–2], view direction 
 
 Include `cynrc/core/math.hpp` for normalization, spread, radiance factorization, sanitization and input packing. Matching Slang names use the `cynrc` prefix, for example `normalizeScenePosition` / `cynrcNormalizePosition` and `updatePathSpread` / `cynrcUpdatePathSpread`.
 
-`import cynrc;` exports shared structures, flags, append/reservation helpers, input packing and `cynrcEvalInlineFp16`. `import cynrc_coopvec;` adds `cynrcEvalInlineCoopVec<HidN>`. See the [inline guide](doc:inline) for weights and feature requirements.
+`import cynrc;` exports shared structures, flags, append/reservation helpers, input packing and `cynrcEvalInlineFp16`. `import cynrc_coopvec;` adds `cynrcEvalInlineCoopVec`. See the [inline guide](doc:inline) for weights and feature requirements.

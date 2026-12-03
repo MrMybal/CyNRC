@@ -4,7 +4,7 @@ title: Intégrer un moteur de rendu
 description: Créer une session Vulkan non propriétaire et gérer ses ressources et son cycle par image.
 section: Intégration
 order: 10
-sourceRevision: 1
+sourceRevision: 2
 ---
 
 ## Créer la session {#create}
@@ -31,11 +31,11 @@ auto status = session.resetCache(queue, commandPool);
 if (!status.ok()) { /* signaler status.message */ return; }
 ```
 
-Incluez `<utility>` pour `std::move`. Les retours supposent une fonction d’initialisation moteur de type `void`. Sélectionnez et activez les fonctions Vulkan nécessaires au backend CyNNL choisi lors de la création du périphérique ; leur détection ne les active pas.
+Incluez `<utility>` pour `std::move`. Les retours supposent une fonction d’initialisation moteur de type `void`. À la création du périphérique, activez ce que renvoie `cynnl::vk::queryDeviceRequirements()` (extensions et chaîne de fonctions) et transmettez la chaîne activée dans `ExternalVkContext::enabledFeatureChain` ; CyNNL 0.3 n’utilise que les fonctions que cette chaîne active. `cynnl::vk::HeadlessHost` (cible `cynnl::vk_headless`) fait tout cela pour les outils et les tests.
 
 ## Dimensionner les ressources {#capacity}
 
-Par défaut, `VkNrcCreateInfo` prévoit 262144 requêtes, 32768 enregistrements d’entraînement, 65536 sommets d’entraînement et une résolution raster maximale de 1920 × 1080. Adaptez ces champs à la charge enregistrée. Définissez `maxInferChunkSize` pour maîtriser les tampons temporaires d’inférence CyNNL (262144 par défaut) ; les tampons raster et de requêtes restent proportionnels aux capacités configurées.
+Par défaut, `VkNrcCreateInfo` prévoit 262144 requêtes, 32768 enregistrements d’entraînement, 65536 sommets d’entraînement et une résolution raster maximale de 1920 × 1080. Adaptez ces champs à la charge enregistrée. L’inférence est fusionnée dans CyNNL 0.3 : sa limite de lot ne coûte aucun tampon temporaire, il n’y a donc plus de taille de bloc d’inférence à budgéter, et les tampons de requêtes et raster restent proportionnels aux capacités configurées. Une GI raster plus grande que la taille raster configurée est refusée par un `Status`. Définissez `maxFramesInFlight` lorsque plusieurs images sont enregistrées avant la fin de la première, et `pipelineCache` pour partager un `VkPipelineCache` avec le moteur.
 
 Il s’agit des capacités de session, sans agrandissement dynamique. Recréez la session pour une charge supérieure. Faites correspondre les plages de descripteurs, les usages des tampons et la disposition des structures partagées.
 
@@ -46,6 +46,8 @@ Il s’agit des capacités de session, sans agrandissement dynamique. Recréez l
 ```
 
 Appelez `recordBeginFrame(cmd)` avant les écritures moteur des compteurs et enregistrements de l’image. Remplissez les requêtes ou les entrées du G-buffer, ajoutez une dépendance mémoire Vulkan depuis les étapes productrices, puis appelez la méthode de résolution choisie. Enregistrez `recordTrain(cmd)` après avoir fourni des suffixes d’entraînement valides.
+
+Chaque méthode d’enregistrement renvoie un `Status`. Si l’une échoue (tranche invalide, demande au-delà d’une capacité, refus de CyNNL), le tampon de commandes peut contenir une partie de l’image : ne le soumettez pas. Avec `maxFramesInFlight`, appelez `beginFrame(slot)` une fois par image, après la fin de l’image qui a utilisé ce slot en dernier.
 
 Les méthodes d’enregistrement ajoutent des commandes ; le moteur les soumet et les synchronise. Les barrières internes couvrent les passes propres à CyNRC. L’hôte gère les dépendances avec ses passes de ray tracing, de graphisme ou de transfert, les lecteurs des sorties et les autres files. Ne réutilisez pas simultanément le stockage d’une session entre plusieurs images en vol sans synchronisation ; prévoyez une session par charge exécutée indépendamment si nécessaire.
 

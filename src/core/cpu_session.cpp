@@ -6,44 +6,14 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
-#include <cstring>
 
 namespace cynrc {
 
 namespace {
 
-inline uint32_t wangHash(uint32_t x) noexcept {
-    x = (x ^ 61u) ^ (x >> 16u);
-    x *= 9u;
-    x = x ^ (x >> 4u);
-    x *= 0x27d4eb2du;
-    x = x ^ (x >> 15u);
-    return x;
-}
-
 inline bool hasNonZeroReflectance(Vec3 kd, Vec3 ks) noexcept {
     const Vec3 r = computeReflectanceFactor(kd, ks);
     return std::max({r.x, r.y, r.z}) >= 1e-4f;
-}
-
-// Scale down the final linear output layer weights so initial predicted radiance starts near 0
-// even for unit-magnitude analytic encodings (e.g., TriangleWave), preventing initial bootstrap blowup.
-void dampInitialOutputLayer(cynnl::CpuNetwork& net) noexcept {
-    const auto& layers = net.mlp().layers();
-    if (layers.empty()) {
-        return;
-    }
-    const auto& outLay = layers.back();
-    const uint32_t wBegin = outLay.weightOffset;
-    const uint32_t wEnd = wBegin + outLay.outDim * outLay.inDim;
-    auto& master = net.mlpMasterParams();
-    auto& ema = net.mlpEmaParams();
-    constexpr float kOutInitScale = 0.05f;
-    for (uint32_t i = wBegin; i < wEnd && i < master.size(); ++i) {
-        master[i] *= kOutInitScale;
-        ema[i] = master[i];
-    }
-    net.syncDerivedWeights();
 }
 
 } // namespace
@@ -62,7 +32,6 @@ Result<CpuNrcSession> CpuNrcSession::create(const NrcConfig& cfg) {
     session.cfg_ = cfg;
     session.space_ = cfg.toSpaceParams();
     session.network_ = std::move(netRes.value());
-    dampInitialOutputLayer(session.network_);
     return session;
 }
 
@@ -79,9 +48,7 @@ Status CpuNrcSession::resetCache(uint64_t newSeed) {
         return netRes.status();
     }
     network_ = std::move(netRes.value());
-    dampInitialOutputLayer(network_);
     frameIndex_ = 0ull;
-    totalTrainSteps_ = 0ull;
     return Status::success();
 }
 
@@ -299,51 +266,38 @@ ResolvedTrainingData CpuNrcSession::resolveTrainingTargets(std::span<const NrcTr
     return out;
 }
 
+uint64_t CpuNrcSession::totalTrainSteps() const noexcept {
+    const auto& states = network_.mlpOptimStates();
+    return states.empty() ? 0ull : states.front().step;
+}
+
 NrcTrainStats CpuNrcSession::resolveAndTrain(std::span<const NrcTrainRecord> records,
                                              std::span<const NrcTrainVertex> vertices,
                                              uint32_t stepsOverride) {
     NrcTrainStats stats{};
-    const bool allowBootstrap = (totalTrainSteps_ >= cfg_.bootstrapMinTrainSteps);
+    const bool allowBootstrap = (totalTrainSteps() >= cfg_.bootstrapMinTrainSteps);
     const ResolvedTrainingData resolved = resolveTrainingTargets(records, vertices, allowBootstrap);
     stats.resolvedSamples = resolved.sampleCount;
     stats.bootstrapQueries = resolved.bootstrapCount;
 
+    // Same batch rule as the GPU path (cynnl::vk::GatherKernel + recordTrainStepIndirect): a single
+    // step trains on the whole pool when it fits the batch, otherwise every step draws trainBatchSize
+    // samples with cynnl::gatherIndex(nrcTrainBatchSeed(frame, step), ...). Empty pools and steps
+    // with non-finite gradients are skipped and do not advance the optimizer step count.
     const uint32_t steps = (stepsOverride > 0u) ? stepsOverride : cfg_.trainStepsPerFrame;
-    if (resolved.sampleCount == 0u || steps == 0u) {
-        ++frameIndex_;
-        stats.totalTrainSteps = totalTrainSteps_;
-        return stats;
-    }
-
-    const uint32_t batchCount = std::min(resolved.sampleCount, cfg_.trainBatchSize);
-
-    if (steps == 1u && resolved.sampleCount <= cfg_.trainBatchSize) {
-        stats.lastLoss = network_.trainStep(resolved.inputs, resolved.targets, resolved.sampleCount, 0u);
-        stats.stepsExecuted = 1u;
-        ++totalTrainSteps_;
-    } else {
-        std::vector<float> batchIn(static_cast<size_t>(batchCount) * kNrcInputDim);
-        std::vector<float> batchTgt(static_cast<size_t>(batchCount) * kNrcOutputDim);
-
-        for (uint32_t s = 0u; s < steps; ++s) {
-            const uint32_t stepSeed = wangHash(static_cast<uint32_t>(frameIndex_ * 7919ull + s * 104729ull + 13u));
-            for (uint32_t i = 0u; i < batchCount; ++i) {
-                const uint32_t srcIdx = wangHash(i ^ stepSeed) % resolved.sampleCount;
-                std::memcpy(batchIn.data() + static_cast<size_t>(i) * kNrcInputDim,
-                            resolved.inputs.data() + static_cast<size_t>(srcIdx) * kNrcInputDim,
-                            kNrcInputDim * sizeof(float));
-                std::memcpy(batchTgt.data() + static_cast<size_t>(i) * kNrcOutputDim,
-                            resolved.targets.data() + static_cast<size_t>(srcIdx) * kNrcOutputDim,
-                            kNrcOutputDim * sizeof(float));
-            }
-            stats.lastLoss = network_.trainStep(batchIn, batchTgt, batchCount, 0u);
+    const bool sequentialIfFits = (steps == 1u);
+    for (uint32_t s = 0u; s < steps && resolved.sampleCount > 0u; ++s) {
+        auto loss = network_.trainStepGather(resolved.inputs, resolved.targets, resolved.sampleCount,
+                                             cfg_.trainBatchSize, nrcTrainBatchSeed(frameIndex_, s),
+                                             sequentialIfFits, 0u);
+        if (loss.ok()) {
+            stats.lastLoss = loss.value();
             ++stats.stepsExecuted;
-            ++totalTrainSteps_;
         }
     }
 
     ++frameIndex_;
-    stats.totalTrainSteps = totalTrainSteps_;
+    stats.totalTrainSteps = totalTrainSteps();
     return stats;
 }
 

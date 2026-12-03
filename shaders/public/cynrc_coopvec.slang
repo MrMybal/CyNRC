@@ -8,9 +8,18 @@
 module cynrc_coopvec;
 
 __exported import cynrc;
+__exported import cynnl_inline_eval_coopvec;
+// CynnlCoopLayerMeta (in cynnlEvalInlineCoopVec's signature) lives in cynnl_coopvec, which
+// cynnl_inline_eval_coopvec imports without re-exporting it (CyNNL 0.3.0).
 __exported import cynnl_coopvec;
 
-public float3 cynrcEvalInlineCoopVec<int HidN>(
+// CoopVec variant of cynrcEvalInlineFp16, built on cynnlEvalInlineCoopVec: bind the network buffers
+// of VkNrcSession::inlineWeights(useEma) in the cynnl::vk::InlinePath::CoopVec order. Use it only
+// when VkNrcSession::supportsInlineCoopVec() is true: the device has VK_NV_cooperative_vector, the
+// configuration fits the CoopVec evaluator and the CoopVec weight buffers follow training
+// (CYNNL_INLINE_FLAG_COOPVEC_LIVE). The weight layout (row-major or InferencingOptimal) comes from
+// desc.coopVecOptimalLayout.
+public float3 cynrcEvalInlineCoopVec(
     float3 position,
     float3 viewDir,
     float3 normal,
@@ -18,17 +27,13 @@ public float3 cynrcEvalInlineCoopVec<int HidN>(
     float3 diffuseAlbedo,
     float3 specularAlbedo,
     NrcSpaceParams space,
-    uint sliceCount,
-    uint paddedEncDim,
-    uint numLayers,
-    bool useOptimalLayout,
+    CynnlInlineEvalDesc desc,
     StructuredBuffer<CynnlEncodingSliceDesc> gSlices,
     StructuredBuffer<CynnlGridLevelDesc> gGridLevels,
-    StructuredBuffer<float> gEncParams,
+    ByteAddressBuffer gEncParamsFp16,
     StructuredBuffer<CynnlCoopLayerMeta> gCoopLayers,
-    ByteAddressBuffer gWeightBytes,
-    ByteAddressBuffer gBiasBytes,
-    CynnlActivationParams actParams)
+    ByteAddressBuffer gCoopWeights,
+    ByteAddressBuffer gCoopBiases)
 {
     float inVec[CYNNL_MAX_HIDDEN];
     float packed[CYNRC_INPUT_DIM];
@@ -38,15 +43,11 @@ public float3 cynrcEvalInlineCoopVec<int HidN>(
         inVec[i] = packed[i];
     }
 
-    float encBuf[CYNNL_MAX_HIDDEN];
-    cynnlEncodeComposite(sliceCount, paddedEncDim, gSlices, gGridLevels, gEncParams, 0u, inVec, encBuf);
+    float outVec[CYNNL_MAX_HIDDEN];
+    cynnlEvalInlineCoopVec(desc, 0u, gSlices, gGridLevels, gEncParamsFp16, gCoopLayers, gCoopWeights,
+                           gCoopBiases, inVec, outVec);
 
-    CoopVec<half, 16> outV = cynnlMlpEvalCoopVec<HidN>(
-        encBuf, paddedEncDim, numLayers,
-        0u, 0u, 0u, useOptimalLayout,
-        gCoopLayers, gWeightBytes, gBiasBytes, actParams);
-
-    float3 pred = cynrcSanitizeAndClamp(float3(float(outV[0]), float(outV[1]), float(outV[2])), space.maxTrainRadiance);
+    float3 pred = cynrcSanitizeAndClamp(float3(outVec[0], outVec[1], outVec[2]), space.maxTrainRadiance);
     bool factorize = (space.radiometryFlags & CYNRC_SPACE_FLAG_FACTORIZE) != 0u;
     return cynrcRemodulateRadiance(pred, diffuseAlbedo, specularAlbedo, factorize);
 }

@@ -124,8 +124,8 @@ TEST_CASE("GPU Parity Mode 1: PrepareQueries + CyNNL InferIndirect + CompositeQu
         auto gpuFbBuf = h.makeHostStorageBuffer(gpuFbInit);
         REQUIRE(gpuFbBuf.valid());
 
-        auto st = cynnl::vk::submitOneShot(h.ctx(), h.queue(), h.commandPool(), [&](VkCommandBuffer cmd) {
-            vkSess.recordResolveQueries(cmd, gpuFbBuf.slice(), kNumPixels, /*useEma=*/true, /*useAtomicAccum=*/true);
+        auto st = h.recordAndSubmit([&](VkCommandBuffer cmd) {
+            return vkSess.recordResolveQueries(cmd, gpuFbBuf.slice(), kNumPixels, /*useEma=*/true, /*useAtomicAccum=*/true);
         });
         REQUIRE(st.ok());
 
@@ -243,8 +243,8 @@ TEST_CASE("GPU Parity Self-Training: PrepareBootstrap + ResolveTrainingTargets (
         REQUIRE(h.copyToDeviceBuffer(vkSess.trainRecordCountBuffer(), recCnt));
         REQUIRE(h.copyToDeviceBuffer(vkSess.trainVertexCountBuffer(), vtxCnt));
 
-        auto st = cynnl::vk::submitOneShot(h.ctx(), h.queue(), h.commandPool(), [&](VkCommandBuffer cmd) {
-            vkSess.recordResolveTrainingOnly(cmd, /*allowBootstrap=*/true);
+        auto st = h.recordAndSubmit([&](VkCommandBuffer cmd) {
+            return vkSess.recordResolveTrainingOnly(cmd, /*allowBootstrap=*/true);
         });
         REQUIRE(st.ok());
 
@@ -327,8 +327,8 @@ TEST_CASE("GPU Parity Mode 2: Inline Slang (import cynrc FP16 + CoopVec) matches
     vci.maxRasterHeight = 64u;
     auto vkSess = VkNrcSession::create(h.ctx(), vci).value();
     REQUIRE(vkSess.uploadFromCpu(h.queue(), h.commandPool(), cpu).ok());
-    REQUIRE(vkSess.syncInlineWeights(h.queue(), h.commandPool(), /*useEma=*/true).ok());
-    REQUIRE(vkSess.inlineWeights().valid);
+    // CyNNL 0.3 inline contract: the inline evaluator reads the live network buffers (no copy/sync).
+    REQUIRE(vkSess.inlineWeights(/*useEma=*/true).valid);
 
     constexpr uint32_t kN = 128u;
     const auto queries = makeRandomQueries(kN, kN, 8888ull);
@@ -349,8 +349,8 @@ TEST_CASE("GPU Parity Mode 2: Inline Slang (import cynrc FP16 + CoopVec) matches
 
     // 1. Universal Inline FP16
     {
-        auto st = cynnl::vk::submitOneShot(h.ctx(), h.queue(), h.commandPool(), [&](VkCommandBuffer cmd) {
-            vkSess.recordInlineEval(cmd, samplesBuf.slice(), outBuf.slice(), kN, /*preferCoopVec=*/false);
+        auto st = h.recordAndSubmit([&](VkCommandBuffer cmd) {
+            return vkSess.recordInlineEval(cmd, samplesBuf.slice(), outBuf.slice(), kN, /*preferCoopVec=*/false);
         });
         REQUIRE(st.ok());
         std::vector<float> gpuOut(kN * 4u, 0.0f);
@@ -369,8 +369,8 @@ TEST_CASE("GPU Parity Mode 2: Inline Slang (import cynrc FP16 + CoopVec) matches
 
     // 2. VK_NV_cooperative_vector Inline (when supported, e.g., RTX 3090)
     if (vkSess.supportsInlineCoopVec()) {
-        auto st = cynnl::vk::submitOneShot(h.ctx(), h.queue(), h.commandPool(), [&](VkCommandBuffer cmd) {
-            vkSess.recordInlineEval(cmd, samplesBuf.slice(), outBuf.slice(), kN, /*preferCoopVec=*/true);
+        auto st = h.recordAndSubmit([&](VkCommandBuffer cmd) {
+            return vkSess.recordInlineEval(cmd, samplesBuf.slice(), outBuf.slice(), kN, /*preferCoopVec=*/true);
         });
         REQUIRE(st.ok());
         std::vector<float> gpuOut(kN * 4u, 0.0f);
@@ -482,8 +482,8 @@ TEST_CASE("GPU Parity Mode 3: Raster GI (Full-res exact parity + Half/Quarter bi
 
     // 1. Full-res exact CPU vs GPU parity
     giIn.resolution = RasterGiResolution::Full;
-    REQUIRE(cynnl::vk::submitOneShot(h.ctx(), h.queue(), h.commandPool(), [&](VkCommandBuffer cmd) {
-        vkSess.recordRasterGi(cmd, giIn, bOutFull.slice(), /*useEma=*/true);
+    REQUIRE(h.recordAndSubmit([&](VkCommandBuffer cmd) {
+        return vkSess.recordRasterGi(cmd, giIn, bOutFull.slice(), /*useEma=*/true);
     }).ok());
 
     std::vector<float> gpuFullRaw(kPixels * 4u, 0.0f);
@@ -503,8 +503,8 @@ TEST_CASE("GPU Parity Mode 3: Raster GI (Full-res exact parity + Half/Quarter bi
 
     // 2. Quarter-res + edge-aware bilateral upsample + full-res albedo remodulation
     giIn.resolution = RasterGiResolution::Quarter;
-    REQUIRE(cynnl::vk::submitOneShot(h.ctx(), h.queue(), h.commandPool(), [&](VkCommandBuffer cmd) {
-        vkSess.recordRasterGi(cmd, giIn, bOutQuarter.slice(), /*useEma=*/true);
+    REQUIRE(h.recordAndSubmit([&](VkCommandBuffer cmd) {
+        return vkSess.recordRasterGi(cmd, giIn, bOutQuarter.slice(), /*useEma=*/true);
     }).ok());
 
     std::vector<float> gpuQuarterRaw(kPixels * 4u, 0.0f);
@@ -569,8 +569,8 @@ TEST_CASE("GPU Online Training: recordTrain multi-step converges & resetCache re
     float firstLoss = 0.0f;
     float lastLoss = 0.0f;
     for (int f = 0; f < 16; ++f) {
-        auto st = cynnl::vk::submitOneShot(h.ctx(), h.queue(), h.commandPool(), [&](VkCommandBuffer cmd) {
-            vkSess.recordTrain(cmd, /*stepsOverride=*/2u);
+        auto st = h.recordAndSubmit([&](VkCommandBuffer cmd) {
+            return vkSess.recordTrain(cmd, /*stepsOverride=*/2u);
         });
         REQUIRE(st.ok());
         auto lossRes = vkSess.readLastLoss(h.queue(), h.commandPool());
@@ -581,10 +581,99 @@ TEST_CASE("GPU Online Training: recordTrain multi-step converges & resetCache re
     }
 
     INFO("GPU recordTrain firstLoss=" << firstLoss << " lastLoss=" << lastLoss);
-    CHECK(vkSess.totalTrainSteps() == 32ull);
+    auto stepsRes = vkSess.readTotalTrainSteps(h.queue(), h.commandPool());
+    REQUIRE(stepsRes.ok());
+    CHECK(stepsRes.value() == 32ull);
     CHECK(lastLoss < firstLoss * 0.15f);
 
     REQUIRE(vkSess.resetCache(h.queue(), h.commandPool(), 9999ull).ok());
     CHECK(vkSess.frameIndex() == 0ull);
-    CHECK(vkSess.totalTrainSteps() == 0ull);
+    auto stepsAfterReset = vkSess.readTotalTrainSteps(h.queue(), h.commandPool());
+    REQUIRE(stepsAfterReset.ok());
+    CHECK(stepsAfterReset.value() == 0ull);
+}
+
+TEST_CASE("GPU resetCache re-initializes exactly like a fresh CPU session (outputLayerInitScale, EMA = master)") {
+    auto& h = VkTestHarness::shared();
+    REQUIRE_MESSAGE(h.ok(), h.initError());
+
+    NrcConfig cfg = NrcConfig::makePreset(NrcPreset::Balanced, {-1.0f, -1.0f, -1.0f}, {1.0f, 1.0f, 1.0f});
+    constexpr uint64_t kSeed = 777ull;
+
+    VkNrcCreateInfo vci{};
+    vci.config = cfg;
+    vci.maxQueries = 256u;
+    vci.maxTrainRecords = 128u;
+    vci.maxTrainVertices = 512u;
+    vci.maxRasterWidth = 32u;
+    vci.maxRasterHeight = 32u;
+    auto vkSess = VkNrcSession::create(h.ctx(), vci).value();
+    REQUIRE(vkSess.resetCache(h.queue(), h.commandPool(), kSeed).ok());
+
+    NrcConfig refCfg = cfg;
+    refCfg.seed = kSeed;
+    auto cpuRef = CpuNrcSession::create(refCfg).value();
+    auto cpuFromGpu = CpuNrcSession::create(cfg).value(); // other seed: fully overwritten by the download
+    REQUIRE(vkSess.downloadToCpu(h.queue(), h.commandPool(), cpuFromGpu).ok());
+
+    const auto queries = makeRandomQueries(64u, 64u, 31337ull);
+    float maxErr = 0.0f;
+    float maxEmaVsMaster = 0.0f;
+    float maxMagnitude = 0.0f;
+    for (const auto& q : queries) {
+        NrcSurfaceSample s{};
+        s.position = Vec3(q.position);
+        s.viewDir = Vec3(q.viewDir);
+        s.normal = Vec3(q.normal);
+        s.roughness = q.roughness;
+        s.diffuseAlbedo = Vec3(q.diffuseAlbedo);
+        s.specularAlbedo = Vec3(q.specularAlbedo);
+        const Vec3 ref = cpuRef.querySurface(s, /*useEma=*/true);
+        const Vec3 refMaster = cpuRef.querySurface(s, /*useEma=*/false);
+        const Vec3 gpu = cpuFromGpu.querySurface(s, /*useEma=*/true);
+        for (uint32_t c = 0u; c < 3u; ++c) {
+            REQUIRE(std::isfinite(gpu[c]));
+            maxErr = std::max(maxErr, std::fabs(gpu[c] - ref[c]));
+            maxEmaVsMaster = std::max(maxEmaVsMaster, std::fabs(ref[c] - refMaster[c]));
+            maxMagnitude = std::max(maxMagnitude, std::fabs(ref[c]));
+        }
+    }
+    INFO("resetCache parity maxErr=" << maxErr << " emaVsMaster=" << maxEmaVsMaster << " maxMagnitude=" << maxMagnitude);
+    CHECK(maxErr < 1e-4f);
+    CHECK(maxEmaVsMaster == 0.0f);
+    // kNrcOutputLayerInitScale keeps the untrained cache near zero (no first-frame flash).
+    CHECK(maxMagnitude < 1.0f);
+
+    auto steps = vkSess.readTotalTrainSteps(h.queue(), h.commandPool());
+    REQUIRE(steps.ok());
+    CHECK(steps.value() == 0ull);
+}
+
+TEST_CASE("GPU recordTrain with no training samples leaves the cache untouched") {
+    auto& h = VkTestHarness::shared();
+    REQUIRE_MESSAGE(h.ok(), h.initError());
+
+    NrcConfig cfg = NrcConfig::makePreset(NrcPreset::Balanced, {-1.0f, -1.0f, -1.0f}, {1.0f, 1.0f, 1.0f});
+    cfg.trainStepsPerFrame = 2u;
+
+    VkNrcCreateInfo vci{};
+    vci.config = cfg;
+    vci.maxQueries = 256u;
+    vci.maxTrainRecords = 128u;
+    vci.maxTrainVertices = 512u;
+    vci.maxRasterWidth = 32u;
+    vci.maxRasterHeight = 32u;
+    auto vkSess = VkNrcSession::create(h.ctx(), vci).value();
+
+    const std::vector<uint32_t> zero = {0u, 0u, 0u, 0u};
+    for (int f = 0; f < 3; ++f) {
+        REQUIRE(h.copyToDeviceBuffer(vkSess.trainRecordCountBuffer(), zero));
+        REQUIRE(h.copyToDeviceBuffer(vkSess.trainVertexCountBuffer(), zero));
+        auto st = h.recordAndSubmit([&](VkCommandBuffer cmd) { return vkSess.recordTrain(cmd); });
+        REQUIRE_MESSAGE(st.ok(), st.message);
+    }
+
+    auto steps = vkSess.readTotalTrainSteps(h.queue(), h.commandPool());
+    REQUIRE(steps.ok());
+    CHECK(steps.value() == 0ull);
 }

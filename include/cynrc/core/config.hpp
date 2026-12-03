@@ -11,6 +11,9 @@
 
 namespace cynrc {
 
+// Scale of the output layer weights at initialization (cynnl::MlpConfig::outputLayerInitScale).
+inline constexpr float kNrcOutputLayerInitScale = 0.05f;
+
 enum class NrcPreset : uint8_t {
     Ultra = 0,     // HashGrid3D 12L x 2F + SH3 + SH3 + OneBlob8 + Id6 -> MLP 4x64 (paddedIn=64, W64 CoopMat)
     Balanced = 1,  // HashGrid3D 10L x 2F + SH3 + SH2 + OneBlob8 + Id6 -> MLP 3x64 (paddedIn=48, W64 CoopMat)

@@ -5,7 +5,7 @@ description: En-têtes publics, opérations de session CPU, enregistrement Vulka
 section: Référence
 kind: api
 order: 20
-sourceRevision: 1
+sourceRevision: 2
 ---
 
 ## Session CPU {#cpu}
@@ -45,7 +45,7 @@ Cet exemple vérifie la construction et l’interrogation ; un nouveau modèle n
 
 ## Session Vulkan {#vulkan}
 
-Incluez `cynrc/vk/session.hpp`. `VkNrcSession::create(const VkContext&, const VkNrcCreateInfo&)` renvoie une session déplaçable et non copiable. Son contexte est non propriétaire. La création, les transferts, la réinitialisation et la synchronisation inline signalent les erreurs par `Result` ou `Status` ; les méthodes d’enregistrement renvoient `void` et nécessitent des ressources correctement dimensionnées et synchronisées.
+Incluez `cynrc/vk/session.hpp`. `VkNrcSession::create(const VkContext&, const VkNrcCreateInfo&)` renvoie une session déplaçable et non copiable. Son contexte est non propriétaire. Toutes les méthodes signalent les erreurs par `Result` ou `Status`, y compris les méthodes d’enregistrement : ne soumettez pas un tampon de commandes dont l’enregistrement a échoué. L’enregistrement nécessite toujours des ressources correctement synchronisées.
 
 | Méthode | Rôle |
 | --- | --- |
@@ -53,12 +53,15 @@ Incluez `cynrc/vk/session.hpp`. `VkNrcSession::create(const VkContext&, const Vk
 | `recordResolveQueries(cmd, hdrFramebuffer, maxPixels, useEma, useAtomicAccum, profiler, tsBaseIdx)` | Résout les requêtes du mode 1 dans un tampon de pixels `float4` |
 | `recordTrain(cmd, stepsOverride, profiler, tsBaseIdx)` | Résout les cibles et enregistre les étapes d’optimisation |
 | `recordResolveTrainingOnly(cmd, allowBootstrap, profiler, tsBaseIdx)` | Résout les cibles sans optimisation |
-| `syncInlineWeights(queue, pool, useEma)` / `inlineWeights()` | Crée et expose un instantané pour les shaders inline |
-| `recordInlineEval(cmd, samplesBuf, outRadBuf, sampleCount, preferCoopVec)` | Évalue des échantillons `NrcQuery` en radiances `float4` |
+| `beginFrame(slot)` | Choisit le slot d’image lorsque `maxFramesInFlight` est défini |
+| `inlineWeights(useEma)` | Renvoie les tampons CyNNL vivants et le descripteur pour les shaders inline |
+| `recordInlineEval(cmd, samplesBuf, outRadBuf, sampleCount, preferCoopVec, useEma)` | Évalue des échantillons `NrcQuery` en radiances `float4` |
 | `recordRasterGi(cmd, gbuf, indirectGiOut, useEma, profiler, tsBaseIdx)` | Résout les entrées G-buffer et reconstruit la GI raster |
 | `uploadFromCpu(queue, pool, cpu)` / `downloadToCpu(queue, pool, cpu)` | Transfère l’état réseau entre sessions compatibles |
 | `resetCache(queue, pool, newSeed)` | Réinitialise le cache GPU |
-| `readLastLoss(queue, pool)` | Lit la dernière perte sous forme de `Result<float>` ; nécessite une synchronisation |
+| `readLastLoss(queue, pool)` | Lit la dernière perte sous forme de `Result<float>` ; synchrone |
+| `readTotalTrainSteps(queue, pool)` / `readTrainState(queue, pool)` | Lit le compteur d’étapes de l’optimiseur ou l’état d’entraînement CyNNL ; synchrone |
+| `recordLossReadback(cmd, dst)` | Copie la dernière perte dans `dst` sans attendre |
 
 Le profilage optionnel utilise quatre emplacements temporels à partir de `tsBaseIdx` pour chaque passe profilée documentée. Les slices des accesseurs désignent des tampons appartenant à la session ; ne les détruisez pas séparément.
 
@@ -79,4 +82,4 @@ L’entrée canonique contient 16 flottants : position normalisée [0–2], dire
 
 Incluez `cynrc/core/math.hpp` pour la normalisation, l’étalement, la factorisation de radiance, l’assainissement et le compactage des entrées. Les noms Slang correspondants utilisent le préfixe `cynrc`, par exemple `normalizeScenePosition` / `cynrcNormalizePosition` et `updatePathSpread` / `cynrcUpdatePathSpread`.
 
-`import cynrc;` expose les structures partagées, indicateurs, fonctions d’ajout et de réservation, compactage des entrées et `cynrcEvalInlineFp16`. `import cynrc_coopvec;` ajoute `cynrcEvalInlineCoopVec<HidN>`. Le [guide inline](doc:inline) décrit les poids et fonctions matérielles nécessaires.
+`import cynrc;` expose les structures partagées, indicateurs, fonctions d’ajout et de réservation, compactage des entrées et `cynrcEvalInlineFp16`. `import cynrc_coopvec;` ajoute `cynrcEvalInlineCoopVec`. Le [guide inline](doc:inline) décrit les poids et fonctions matérielles nécessaires.

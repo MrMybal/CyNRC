@@ -297,6 +297,13 @@ public uint cynrcAppendTrainRecord(
 // ===========================================================================
 // 6. Mode 2 Inline Slang Evaluation (Universal FP16, works on any Vulkan 1.3 GPU)
 //    Directly callable inside RayGen, ClosestHit, Fragment, or Compute shaders!
+//
+//    Built on CyNNL's inline contract (cynnl_inline_eval): `desc` is the CynnlInlineEvalDesc of
+//    VkNrcSession::inlineWeights(useEma).desc and the buffers are its network bindings, in the
+//    cynnl::vk::InlinePath::Fp16 order. They are the live CyNNL buffers (zero copy): every
+//    VkNrcSession::recordTrain leaves them up to date; record a COMPUTE_SHADER/SHADER_STORAGE_WRITE ->
+//    <your stage>/SHADER_STORAGE_READ barrier before reading them in the same queue.
+//    Same arithmetic as the batched cache query (VkNetwork::recordInfer, GpuFp16 backend).
 // ===========================================================================
 public float3 cynrcEvalInlineFp16(
     float3 position,
@@ -306,15 +313,12 @@ public float3 cynrcEvalInlineFp16(
     float3 diffuseAlbedo,
     float3 specularAlbedo,
     NrcSpaceParams space,
-    uint sliceCount,
-    uint paddedEncDim,
-    uint numLayers,
+    CynnlInlineEvalDesc desc,
     StructuredBuffer<CynnlEncodingSliceDesc> gSlices,
     StructuredBuffer<CynnlGridLevelDesc> gGridLevels,
-    StructuredBuffer<float> gEncParams,
+    ByteAddressBuffer gEncParamsFp16,
     StructuredBuffer<CynnlLayerDesc> gLayers,
-    ByteAddressBuffer gFp16MlpParams,
-    CynnlActivationParams actParams)
+    ByteAddressBuffer gMlpFp16)
 {
     float inVec[CYNNL_MAX_HIDDEN];
     float packed[CYNRC_INPUT_DIM];
@@ -324,16 +328,15 @@ public float3 cynrcEvalInlineFp16(
         inVec[i] = packed[i];
     }
 
-    float encBuf[CYNNL_MAX_HIDDEN];
-    cynnlEncodeComposite(sliceCount, paddedEncDim, gSlices, gGridLevels, gEncParams, 0u, inVec, encBuf);
-    cynnlMlpEvalFp16(numLayers, 0u, gLayers, gFp16MlpParams, actParams, encBuf);
+    float outVec[CYNNL_MAX_HIDDEN];
+    cynnlEvalInlineFp16(desc, 0u, gSlices, gGridLevels, gEncParamsFp16, gLayers, gMlpFp16, inVec, outVec);
 
-    float3 pred = cynrcSanitizeAndClamp(float3(encBuf[0], encBuf[1], encBuf[2]), space.maxTrainRadiance);
+    float3 pred = cynrcSanitizeAndClamp(float3(outVec[0], outVec[1], outVec[2]), space.maxTrainRadiance);
     bool factorize = (space.radiometryFlags & CYNRC_SPACE_FLAG_FACTORIZE) != 0u;
     return cynrcRemodulateRadiance(pred, diffuseAlbedo, specularAlbedo, factorize);
 }
 
-// Deterministic hash for mini-batch shuffling (matches cpu_session.cpp)
+// Deterministic integer hash (seeds the RNG of the GPU Cornell path tracer)
 public uint cynrcWangHash(uint x) {
     x = (x ^ 61u) ^ (x >> 16u);
     x *= 9u;

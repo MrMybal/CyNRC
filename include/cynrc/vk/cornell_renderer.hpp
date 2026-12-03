@@ -30,19 +30,19 @@ public:
                                             uint32_t height);
 
     // Command-buffer recording helpers (zero CPU sync, ideal for Timestamp Query benchmarks)
-    void recordPathTraceNrc(VkCommandBuffer cmd,
-                            const CornellSceneParams& scene,
-                            VkNrcSession& session,
-                            uint32_t frameIndex,
-                            uint32_t spp = 1u,
-                            uint32_t trainPixelStride = 50u,
-                            bool runTraining = true,
-                            bool forceFirstBounce = false,
-                            bool resetAccum = true);
+    Status recordPathTraceNrc(VkCommandBuffer cmd,
+                              const CornellSceneParams& scene,
+                              VkNrcSession& session,
+                              uint32_t frameIndex,
+                              uint32_t spp = 1u,
+                              uint32_t trainPixelStride = 50u,
+                              bool runTraining = true,
+                              bool forceFirstBounce = false,
+                              bool resetAccum = true);
 
-    void recordGenerateGBuffer(VkCommandBuffer cmd,
-                               const CornellSceneParams& scene,
-                               uint32_t frameIndex = 1u);
+    Status recordGenerateGBuffer(VkCommandBuffer cmd,
+                                 const CornellSceneParams& scene,
+                                 uint32_t frameIndex = 1u);
 
     // High-level synchronous helpers (for quality validation tests & --dump-images)
     Result<std::vector<Vec3>> renderReference(VkQueue queue,

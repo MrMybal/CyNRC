@@ -47,6 +47,15 @@ double median(std::vector<double> vals) {
     return (n % 2 == 1) ? vals[n / 2] : 0.5 * (vals[n / 2 - 1] + vals[n / 2]);
 }
 
+// CyNNL 0.3: every record* returns a Status; a failed recording aborts the benchmark run.
+bool checkRec(const cynnl::Status& st, const char* what) {
+    if (!st.ok()) {
+        std::cerr << what << " failed: " << st.message << '\n';
+        return false;
+    }
+    return true;
+}
+
 void runPerfBenchmarks(VkTestHarness& h) {
     const auto& ctx = h.ctx();
     auto profRes = cynnl::vk::VkTimestampProfiler::create(ctx, 32u);
@@ -105,7 +114,6 @@ void runPerfBenchmarks(VkTestHarness& h) {
         vci.maxTrainVertices = 65536u;
         vci.maxRasterWidth = kMaxW;
         vci.maxRasterHeight = kMaxH;
-        vci.maxInferChunkSize = 262144u; // Keeps VRAM <= ~500MB even at 1440p!
 
         auto sessRes = VkNrcSession::create(ctx, vci);
         if (!sessRes.ok()) {
@@ -118,20 +126,20 @@ void runPerfBenchmarks(VkTestHarness& h) {
         for (const auto& r : resolutions) {
             VkCornellRenderer& ren = (r.w == 1920u) ? ren1080 : ren1440;
             // Populate realistic Cornell Box queries once (~75-85% of screen pixels hit diffuse bounce 1)
-            (void)cynnl::vk::submitOneShot(ctx, h.queue(), h.commandPool(), [&](VkCommandBuffer cmd) {
+            if (!checkRec(h.recordAndSubmit([&](VkCommandBuffer cmd) -> cynnl::Status {
                 sess.recordBeginFrame(cmd);
-                ren.recordPathTraceNrc(cmd, scene, sess, 1u, 1u, 50u, /*runTraining=*/true, /*forceFirstBounce=*/true, true);
-            });
+                return ren.recordPathTraceNrc(cmd, scene, sess, 1u, 1u, 50u, /*runTraining=*/true, /*forceFirstBounce=*/true, true);
+            }), "recordPathTraceNrc")) return;
 
             std::vector<double> tPrep, tInfer, tComp, tTot;
             constexpr int kWarmup = 3;
             constexpr int kRuns = 7;
             for (int it = 0; it < kWarmup + kRuns; ++it) {
-                (void)cynnl::vk::submitOneShot(ctx, h.queue(), h.commandPool(), [&](VkCommandBuffer cmd) {
+                if (!checkRec(h.recordAndSubmit([&](VkCommandBuffer cmd) -> cynnl::Status {
                     prof.reset(cmd, 8u);
-                    sess.recordResolveQueries(cmd, ren.hdrFramebuffer(), ren.pixelCount(),
-                                              /*useEma=*/true, /*useAtomicAccum=*/false, &prof, 0u);
-                });
+                    return sess.recordResolveQueries(cmd, ren.hdrFramebuffer(), ren.pixelCount(),
+                                                     /*useEma=*/true, /*useAtomicAccum=*/false, &prof, 0u);
+                }), "recordResolveQueries")) return;
                 if (it >= kWarmup) {
                     auto ts = prof.readResults(4u).value();
                     tPrep.push_back(prof.ticksToMs(ts[0], ts[1]));
@@ -176,16 +184,15 @@ void runPerfBenchmarks(VkTestHarness& h) {
         vci.maxTrainVertices = 65536u;
         vci.maxRasterWidth = 64u;
         vci.maxRasterHeight = 64u;
-        vci.maxInferChunkSize = 65536u;
 
         auto sess = VkNrcSession::create(ctx, vci).value();
         (void)sess.resetCache(h.queue(), h.commandPool(), 42ull);
 
         // Populate ~40k training suffixes (~65k vertices) from 1080p Cornell Box (2% = stride 50 -> ~41k suffixes)
-        (void)cynnl::vk::submitOneShot(ctx, h.queue(), h.commandPool(), [&](VkCommandBuffer cmd) {
+        if (!checkRec(h.recordAndSubmit([&](VkCommandBuffer cmd) -> cynnl::Status {
             sess.recordBeginFrame(cmd);
-            ren1080.recordPathTraceNrc(cmd, scene, sess, 1u, 1u, 50u, true, true, true);
-        });
+            return ren1080.recordPathTraceNrc(cmd, scene, sess, 1u, 1u, 50u, true, true, true);
+        }), "recordPathTraceNrc")) return;
 
         double medBoot = 0.0, medRes = 0.0;
         double medTot[3] = {0.0, 0.0, 0.0};
@@ -196,10 +203,10 @@ void runPerfBenchmarks(VkTestHarness& h) {
             constexpr int kWarmup = 3;
             constexpr int kRuns = 7;
             for (int it = 0; it < kWarmup + kRuns; ++it) {
-                (void)cynnl::vk::submitOneShot(ctx, h.queue(), h.commandPool(), [&](VkCommandBuffer cmd) {
+                if (!checkRec(h.recordAndSubmit([&](VkCommandBuffer cmd) -> cynnl::Status {
                     prof.reset(cmd, 8u);
-                    sess.recordTrain(cmd, stepCounts[si], &prof, 0u);
-                });
+                    return sess.recordTrain(cmd, stepCounts[si], &prof, 0u);
+                }), "recordTrain")) return;
                 if (it >= kWarmup) {
                     auto ts = prof.readResults(4u).value();
                     vBoot.push_back(prof.ticksToMs(ts[0], ts[1]));
@@ -237,10 +244,10 @@ void runPerfBenchmarks(VkTestHarness& h) {
     std::cout << std::string(84, '-') << "\n";
 
     // Pre-generate G-Buffers once
-    (void)cynnl::vk::submitOneShot(ctx, h.queue(), h.commandPool(), [&](VkCommandBuffer cmd) {
-        ren1080.recordGenerateGBuffer(cmd, scene, 1u);
-        ren1440.recordGenerateGBuffer(cmd, scene, 1u);
-    });
+    if (!checkRec(h.recordAndSubmit([&](VkCommandBuffer cmd) -> cynnl::Status {
+        if (auto st = ren1080.recordGenerateGBuffer(cmd, scene, 1u); !st.ok()) return st;
+        return ren1440.recordGenerateGBuffer(cmd, scene, 1u);
+    }), "recordGenerateGBuffer")) return;
 
     const std::array<std::pair<const char*, RasterGiResolution>, 3> giModes = {{
         {"Full",    RasterGiResolution::Full},
@@ -257,7 +264,6 @@ void runPerfBenchmarks(VkTestHarness& h) {
         vci.maxTrainVertices = 32768u;
         vci.maxRasterWidth = kMaxW;
         vci.maxRasterHeight = kMaxH;
-        vci.maxInferChunkSize = 262144u;
 
         auto sess = VkNrcSession::create(ctx, vci).value();
         (void)sess.resetCache(h.queue(), h.commandPool(), 42ull);
@@ -270,10 +276,10 @@ void runPerfBenchmarks(VkTestHarness& h) {
                 constexpr int kRuns = 7;
                 const auto giIn = ren.rasterGiInputs(mRes);
                 for (int it = 0; it < kWarmup + kRuns; ++it) {
-                    (void)cynnl::vk::submitOneShot(ctx, h.queue(), h.commandPool(), [&](VkCommandBuffer cmd) {
+                    if (!checkRec(h.recordAndSubmit([&](VkCommandBuffer cmd) -> cynnl::Status {
                         prof.reset(cmd, 8u);
-                        sess.recordRasterGi(cmd, giIn, ren.indirectGiBuffer(), true, &prof, 0u);
-                    });
+                        return sess.recordRasterGi(cmd, giIn, ren.indirectGiBuffer(), true, &prof, 0u);
+                    }), "recordRasterGi")) return;
                     if (it >= kWarmup) {
                         auto ts = prof.readResults(4u).value();
                         vPack.push_back(prof.ticksToMs(ts[0], ts[1]));

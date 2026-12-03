@@ -5,7 +5,7 @@ description: Choose a preset, scene mapping, radiometry and training budget.
 section: Guide
 parent: overview
 order: 2
-revision: 1
+revision: 2
 ---
 
 ## Presets {#presets}
@@ -45,6 +45,6 @@ Use `cacheIndirectOnly = false` for total-radiance path-tracing queries. For a r
 | `maxTrainRadiance` | 100 | HDR target/prediction clamp |
 | `demodEpsilon` | 0.01 | Demodulation floor |
 
-Use [training and reset](doc:training) to construct suffixes. GPU buffer capacities and inference chunk size belong to `VkNrcCreateInfo`, separate from `NrcConfig`.
+Use [training and reset](doc:training) to construct suffixes. GPU buffer capacities, frames in flight and the pipeline cache belong to `VkNrcCreateInfo`, separate from `NrcConfig`.
 
 `makePreset(Lite)` reduces the batch size to 8192, steps per frame to 1 and EMA decay to 0.96. Ultra and Balanced keep the values in the table.

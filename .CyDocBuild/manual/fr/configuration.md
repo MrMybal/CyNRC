@@ -5,7 +5,7 @@ description: Choisir le préréglage, la normalisation spatiale, la radiométrie
 section: Guide
 parent: overview
 order: 2
-sourceRevision: 1
+sourceRevision: 2
 ---
 
 ## Préréglages {#presets}
@@ -45,6 +45,6 @@ Utilisez `cacheIndirectOnly = false` pour les requêtes de radiance totale du pa
 | `maxTrainRadiance` | 100 | Plafond HDR des cibles et prédictions |
 | `demodEpsilon` | 0.01 | Plancher de démodulation |
 
-Le guide [entraînement et réinitialisation](doc:training) explique la construction des suffixes. Les capacités des tampons GPU et la taille des blocs d’inférence appartiennent à `VkNrcCreateInfo`, séparément de `NrcConfig`.
+Le guide [entraînement et réinitialisation](doc:training) explique la construction des suffixes. Les capacités des tampons GPU, le nombre d’images en vol et le cache de pipelines appartiennent à `VkNrcCreateInfo`, séparément de `NrcConfig`.
 
 `makePreset(Lite)` réduit le lot à 8192 échantillons, le nombre d’étapes par image à 1 et la décroissance EMA à 0.96. Ultra et Balanced conservent les valeurs du tableau.

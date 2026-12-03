@@ -5,16 +5,16 @@ description: Résoudre les dépendances manquantes, les entrées de cache invali
 section: Guide
 parent: overview
 order: 3
-sourceRevision: 1
+sourceRevision: 2
 ---
 
 ## CyNNL introuvable {#cynnl}
 
-Vérifiez que `CYNNL_DIR` contient le `CMakeLists.txt` de CyNNL, et non un dossier de binaires. Placez les dépôts sources côte à côte ou fournissez un chemin source absolu. `CYNNL_BUILD_DIR` désigne séparément une compilation Vulkan optionnelle. Relancez la configuration après avoir corrigé le chemin source.
+Vérifiez que `CYNNL_DIR` contient le `CMakeLists.txt` de CyNNL, et non un dossier de binaires. Placez les dépôts sources côte à côte ou fournissez un chemin source absolu. CyNRC nécessite CyNNL 0.3.0 ou plus récent ; pour utiliser un paquet CyNNL installé, passez `-DCYNRC_USE_INSTALLED_CYNNL=ON` et faites pointer `CMAKE_PREFIX_PATH` vers lui. Relancez la configuration après avoir corrigé le chemin source.
 
 ## Compilateur, Ninja ou Slang manquant {#tools}
 
-Lancez le preset CMake depuis un terminal trouvant le compilateur choisi et Ninja. Sous Windows, utilisez un terminal développeur Visual Studio. Pour Slang, fournissez `CYNRC_SLANGC_PATH` ou autorisez le téléchargement configuré du compilateur. Les presets CPU seuls ne nécessitent ni Slang ni SDK Vulkan. Après le rétablissement du réseau, un téléchargement échoué en cache peut nécessiter un nouveau dossier de compilation.
+Lancez le preset CMake depuis un terminal trouvant le compilateur choisi et Ninja. Sous Windows, utilisez un terminal développeur Visual Studio. Pour Slang, fournissez `CYNNL_SLANGC_PATH` ou autorisez le téléchargement configuré du compilateur. Les presets CPU seuls ne nécessitent ni Slang ni SDK Vulkan. Après le rétablissement du réseau, un téléchargement échoué en cache peut nécessiter un nouveau dossier de compilation.
 
 ## Échec d’initialisation Vulkan ou de création du pipeline {#vulkan}
 
@@ -24,7 +24,7 @@ Lisez le `Status.message` renvoyé. Vérifiez la version Vulkan du pilote, les f
 
 Vérifiez les masques et indicateurs de validité, les coordonnées monde, les normales, les directions de vue, la profondeur linéaire et les albédos et radiances linéaires. Contrôlez les capacités des tampons et les dépassements des ajouts de requêtes. Vérifiez que les suffixes d’entraînement sont remplis et que les étapes d’optimisation sont effectivement enregistrées.
 
-Pour la GI raster, utilisez un entraînement indirect seul cohérent et ajoutez une seule fois l’éclairage direct. Pour les shaders inline, actualisez l’instantané des poids avec `syncInlineWeights`. Après un remplacement de scène ou un changement incompatible de coordonnées, réinitialisez le cache et fournissez de nouvelles données d’entraînement.
+Pour la GI raster, utilisez un entraînement indirect seul cohérent et ajoutez une seule fois l’éclairage direct. Pour les shaders inline, enregistrez une barrière écriture compute vers lecture shader après `recordTrain` : les tampons inline sont les tampons d’entraînement vivants. Après un remplacement de scène ou un changement incompatible de coordonnées, réinitialisez le cache et fournissez de nouvelles données d’entraînement.
 
 ## Scintillement, tampons corrompus ou erreurs de validation {#synchronization}
 
@@ -32,7 +32,7 @@ Vérifiez les tailles des structures partagées, les plages de descripteurs et l
 
 ## Consommation mémoire GPU excessive {#memory}
 
-Réduisez `maxQueries`, les dimensions raster maximales et les capacités d’entraînement à la charge nécessaire. Diminuez `maxInferChunkSize` en respectant les besoins du lot d’entraînement. Utilisez une résolution de requête raster inférieure ou un préréglage plus petit. Recréez la session après avoir changé ses capacités. Consultez les [performances](doc:performance#memory).
+Réduisez `maxQueries`, les dimensions raster maximales et les capacités d’entraînement à la charge nécessaire. Utilisez une résolution de requête raster inférieure ou un préréglage plus petit. Recréez la session après avoir changé ses capacités. Consultez les [performances](doc:performance#memory).
 
 ## Lire le manuel localement {#manual}
 

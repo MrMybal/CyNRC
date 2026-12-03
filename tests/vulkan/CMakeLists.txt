@@ -8,6 +8,7 @@ add_executable(cynrc-tests-vulkan
 target_link_libraries(cynrc-tests-vulkan
     PRIVATE
         cynrc::vk
+        cynnl::vk_headless
         doctest::doctest
 )
 

@@ -3,12 +3,8 @@
 
 #include "vk_test_harness.hpp"
 
-#include <algorithm>
-#include <cctype>
 #include <cstdlib>
-#include <cstring>
 #include <iostream>
-#include <vector>
 
 namespace cynrc::vk::test {
 
@@ -32,233 +28,28 @@ VkTestHarness& VkTestHarness::shared() {
 bool VkTestHarness::init(std::string* outError) {
     shutdown();
 
-    if (volkInitialize() != VK_SUCCESS) {
-        if (outError) *outError = "volkInitialize failed (no Vulkan loader available)";
+    cynnl::vk::HeadlessHostOptions opts{};
+    opts.readEnvironment = true; // CYNNL_VK_VALIDATION, CYNNL_VK_DEVICE, CYNNL_VK_DISABLE
+    if (const char* filter = std::getenv("CYNRC_VK_DEVICE"); filter != nullptr && filter[0] != '\0') {
+        opts.deviceNameFilter = filter;
+    }
+
+    auto hostRes = cynnl::vk::HeadlessHost::create(opts);
+    if (!hostRes.ok()) {
+        if (outError) *outError = hostRes.status().message;
         return false;
     }
+    host_ = std::move(hostRes.value());
 
-    VkApplicationInfo app{VK_STRUCTURE_TYPE_APPLICATION_INFO};
-    app.pApplicationName = "cynrc-tests-vulkan";
-    app.apiVersion = VK_API_VERSION_1_3;
-
-    VkInstanceCreateInfo ici{VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO};
-    ici.pApplicationInfo = &app;
-    if (vkCreateInstance(&ici, nullptr, &instance_) != VK_SUCCESS) {
-        if (outError) *outError = "vkCreateInstance failed";
-        return false;
-    }
-    volkLoadInstance(instance_);
-
-    uint32_t devCount = 0u;
-    vkEnumeratePhysicalDevices(instance_, &devCount, nullptr);
-    if (devCount == 0u) {
-        if (outError) *outError = "No Vulkan physical devices found";
-        shutdown();
-        return false;
-    }
-    std::vector<VkPhysicalDevice> devices(devCount);
-    vkEnumeratePhysicalDevices(instance_, &devCount, devices.data());
-
-    const char* filterEnv = std::getenv("CYNRC_VK_DEVICE");
-    if (filterEnv == nullptr || filterEnv[0] == '\0') {
-        filterEnv = std::getenv("CYNNL_VK_DEVICE");
-    }
-    int bestScore = -1;
-
-    for (VkPhysicalDevice pd : devices) {
-        VkPhysicalDeviceProperties props{};
-        vkGetPhysicalDeviceProperties(pd, &props);
-        if (props.apiVersion < VK_API_VERSION_1_3) {
-            continue;
-        }
-
-        if (filterEnv != nullptr && filterEnv[0] != '\0') {
-            std::string dname = props.deviceName;
-            std::string filt = filterEnv;
-            for (char& c : dname) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-            for (char& c : filt) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-            if (dname.find(filt) == std::string::npos) {
-                continue;
-            }
-        }
-
-        uint32_t qCount = 0u;
-        vkGetPhysicalDeviceQueueFamilyProperties(pd, &qCount, nullptr);
-        std::vector<VkQueueFamilyProperties> qProps(qCount);
-        vkGetPhysicalDeviceQueueFamilyProperties(pd, &qCount, qProps.data());
-
-        uint32_t qFam = UINT32_MAX;
-        for (uint32_t i = 0u; i < qCount; ++i) {
-            if ((qProps[i].queueFlags & VK_QUEUE_COMPUTE_BIT) != 0u) {
-                qFam = i;
-                break;
-            }
-        }
-        if (qFam == UINT32_MAX) continue;
-
-        int score = 10;
-        if (props.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU) score = 100;
-        else if (props.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU) score = 60;
-        else if (props.deviceType == VK_PHYSICAL_DEVICE_TYPE_CPU) score = 20;
-
-        if (score > bestScore) {
-            bestScore = score;
-            physicalDevice_ = pd;
-            computeQueueFamily_ = qFam;
-        }
-    }
-
-    if (physicalDevice_ == VK_NULL_HANDLE) {
-        if (outError) *outError = "No suitable Vulkan 1.3 compute device found";
-        shutdown();
-        return false;
-    }
-
-    uint32_t extCount = 0u;
-    vkEnumerateDeviceExtensionProperties(physicalDevice_, nullptr, &extCount, nullptr);
-    std::vector<VkExtensionProperties> exts(extCount);
-    vkEnumerateDeviceExtensionProperties(physicalDevice_, nullptr, &extCount, exts.data());
-    auto hasExt = [&](const char* name) {
-        for (const auto& e : exts) {
-            if (std::strcmp(e.extensionName, name) == 0) return true;
-        }
-        return false;
-    };
-
-    const bool hasCoopMatExt = hasExt(VK_KHR_COOPERATIVE_MATRIX_EXTENSION_NAME);
-#ifdef VK_NV_COOPERATIVE_VECTOR_EXTENSION_NAME
-    const bool hasCoopVecExt = hasExt(VK_NV_COOPERATIVE_VECTOR_EXTENSION_NAME);
-#else
-    const bool hasCoopVecExt = false;
-#endif
-    const bool hasAtomicFloatExt = hasExt(VK_EXT_SHADER_ATOMIC_FLOAT_EXTENSION_NAME);
-
-    VkPhysicalDeviceVulkan12Features avail12{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES};
-    VkPhysicalDeviceVulkan13Features avail13{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES};
-    VkPhysicalDeviceCooperativeMatrixFeaturesKHR availCm{
-        VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COOPERATIVE_MATRIX_FEATURES_KHR};
-    VkPhysicalDeviceShaderAtomicFloatFeaturesEXT availAf{
-        VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_ATOMIC_FLOAT_FEATURES_EXT};
-#ifdef VK_NV_COOPERATIVE_VECTOR_EXTENSION_NAME
-    VkPhysicalDeviceCooperativeVectorFeaturesNV availCv{
-        VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COOPERATIVE_VECTOR_FEATURES_NV};
-#endif
-
-    VkPhysicalDeviceFeatures2 avail2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
-    avail2.pNext = &avail12;
-    avail12.pNext = &avail13;
-    void** tail = &avail13.pNext;
-    if (hasCoopMatExt) { *tail = &availCm; tail = &availCm.pNext; }
-    if (hasAtomicFloatExt) { *tail = &availAf; tail = &availAf.pNext; }
-#ifdef VK_NV_COOPERATIVE_VECTOR_EXTENSION_NAME
-    if (hasCoopVecExt) { *tail = &availCv; tail = &availCv.pNext; }
-#endif
-    vkGetPhysicalDeviceFeatures2(physicalDevice_, &avail2);
-
-    std::vector<const char*> enabledExts;
-    VkPhysicalDeviceVulkan12Features en12{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES};
-    en12.shaderFloat16 = avail12.shaderFloat16;
-    en12.storageBuffer8BitAccess = avail12.storageBuffer8BitAccess;
-    en12.uniformAndStorageBuffer8BitAccess = avail12.uniformAndStorageBuffer8BitAccess;
-    en12.shaderInt8 = avail12.shaderInt8;
-    en12.bufferDeviceAddress = avail12.bufferDeviceAddress;
-    en12.vulkanMemoryModel = avail12.vulkanMemoryModel;
-    en12.vulkanMemoryModelDeviceScope = avail12.vulkanMemoryModelDeviceScope;
-
-    VkPhysicalDeviceVulkan13Features en13{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES};
-    en13.synchronization2 = VK_TRUE;
-    en13.shaderIntegerDotProduct = avail13.shaderIntegerDotProduct;
-    en13.subgroupSizeControl = avail13.subgroupSizeControl;
-    en13.computeFullSubgroups = avail13.computeFullSubgroups;
-
-    VkPhysicalDeviceCooperativeMatrixFeaturesKHR enCm{
-        VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COOPERATIVE_MATRIX_FEATURES_KHR};
-    VkPhysicalDeviceShaderAtomicFloatFeaturesEXT enAf{
-        VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_ATOMIC_FLOAT_FEATURES_EXT};
-#ifdef VK_NV_COOPERATIVE_VECTOR_EXTENSION_NAME
-    VkPhysicalDeviceCooperativeVectorFeaturesNV enCv{
-        VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COOPERATIVE_VECTOR_FEATURES_NV};
-#endif
-
-    VkPhysicalDeviceFeatures2 en2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
-    en2.features.shaderInt16 = avail2.features.shaderInt16;
-    en2.pNext = &en12;
-    en12.pNext = &en13;
-    void** enTail = &en13.pNext;
-
-    if (hasCoopMatExt && availCm.cooperativeMatrix) {
-        enabledExts.push_back(VK_KHR_COOPERATIVE_MATRIX_EXTENSION_NAME);
-        enCm.cooperativeMatrix = VK_TRUE;
-        *enTail = &enCm;
-        enTail = &enCm.pNext;
-    }
-    if (hasAtomicFloatExt && availAf.shaderBufferFloat32AtomicAdd) {
-        enabledExts.push_back(VK_EXT_SHADER_ATOMIC_FLOAT_EXTENSION_NAME);
-        enAf.shaderBufferFloat32AtomicAdd = VK_TRUE;
-        *enTail = &enAf;
-        enTail = &enAf.pNext;
-    }
-#ifdef VK_NV_COOPERATIVE_VECTOR_EXTENSION_NAME
-    if (hasCoopVecExt && availCv.cooperativeVector) {
-        enabledExts.push_back(VK_NV_COOPERATIVE_VECTOR_EXTENSION_NAME);
-        enCv.cooperativeVector = VK_TRUE;
-        *enTail = &enCv;
-        enTail = &enCv.pNext;
-    }
-#endif
-
-    const float queuePrio = 1.0f;
-    VkDeviceQueueCreateInfo qci{VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO};
-    qci.queueFamilyIndex = computeQueueFamily_;
-    qci.queueCount = 1u;
-    qci.pQueuePriorities = &queuePrio;
-
-    VkDeviceCreateInfo dci{VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO};
-    dci.pNext = &en2;
-    dci.queueCreateInfoCount = 1u;
-    dci.pQueueCreateInfos = &qci;
-    dci.enabledExtensionCount = static_cast<uint32_t>(enabledExts.size());
-    dci.ppEnabledExtensionNames = enabledExts.data();
-
-    if (vkCreateDevice(physicalDevice_, &dci, nullptr, &device_) != VK_SUCCESS) {
-        if (outError) *outError = "vkCreateDevice failed";
-        shutdown();
-        return false;
-    }
-
-    cynnl::vk::ExternalVkContext ext{};
-    ext.instance = instance_;
-    ext.physicalDevice = physicalDevice_;
-    ext.device = device_;
-    ext.computeQueueFamilyIndex = computeQueueFamily_;
-    ext.getInstanceProcAddr = vkGetInstanceProcAddr;
-
-    auto ctxRes = cynnl::vk::VkContext::create(ext);
-    if (!ctxRes.ok()) {
-        if (outError) *outError = ctxRes.status().message;
-        shutdown();
-        return false;
-    }
-    cynnlCtx_ = std::make_unique<cynnl::vk::VkContext>(std::move(ctxRes.value()));
-
-    cynnlCtx_->table().vkGetDeviceQueue(device_, computeQueueFamily_, 0u, &computeQueue_);
-
-    VkCommandPoolCreateInfo cpci{VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};
-    cpci.flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
-    cpci.queueFamilyIndex = computeQueueFamily_;
-    if (cynnlCtx_->table().vkCreateCommandPool(device_, &cpci, nullptr, &cmdPool_) != VK_SUCCESS) {
-        if (outError) *outError = "vkCreateCommandPool failed";
-        shutdown();
-        return false;
-    }
-
-    const auto& caps = cynnlCtx_->capabilities();
+    const auto& caps = host_->ctx().capabilities();
     std::cout << "[CyNRC Vulkan Test] Device: " << caps.deviceName
               << " | subgroup=" << caps.subgroupSize
               << " | FP16=" << (caps.supportsFp16 ? "YES" : "NO")
               << " | DP4a=" << (caps.supportsDp4a ? "YES" : "NO")
               << " | CoopMat=" << (caps.canUseCoopMat16x16x16 ? "16x16x16" : "NO")
               << " | CoopVec=" << (caps.supportsCoopVec ? "YES" : "NO")
+              << " | PushDescriptor=" << (caps.supportsPushDescriptor ? "YES" : "NO")
+              << " | Validation=" << (host_->validationEnabled() ? "ON" : "OFF")
               << std::endl;
 
     initialized_ = true;
@@ -266,24 +57,7 @@ bool VkTestHarness::init(std::string* outError) {
 }
 
 void VkTestHarness::shutdown() noexcept {
-    if (cynnlCtx_ && device_ != VK_NULL_HANDLE) {
-        cynnlCtx_->table().vkDeviceWaitIdle(device_);
-        if (cmdPool_ != VK_NULL_HANDLE) {
-            cynnlCtx_->table().vkDestroyCommandPool(device_, cmdPool_, nullptr);
-            cmdPool_ = VK_NULL_HANDLE;
-        }
-    }
-    cynnlCtx_.reset();
-    if (device_ != VK_NULL_HANDLE) {
-        vkDestroyDevice(device_, nullptr);
-        device_ = VK_NULL_HANDLE;
-    }
-    if (instance_ != VK_NULL_HANDLE) {
-        vkDestroyInstance(instance_, nullptr);
-        instance_ = VK_NULL_HANDLE;
-    }
-    physicalDevice_ = VK_NULL_HANDLE;
-    computeQueue_ = VK_NULL_HANDLE;
+    host_.reset();
     initialized_ = false;
 }
 

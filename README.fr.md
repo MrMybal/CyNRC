@@ -53,7 +53,7 @@ Il s’agit d’une bibliothèque C++ avec des exemples à compiler. Télécharg
 
 ## Sources, compilation et bibliothèques nécessaires
 
-Utilisez un compilateur C++20, **CMake 3.22+**, **Ninja** et un dépôt **CyNNL** voisin. La compilation GPU nécessite aussi un pilote Vulkan 1.3 ; Slang est détecté ou téléchargé par CMake. Sous Windows, utilisez un terminal développeur Visual Studio.
+Utilisez un compilateur C++20, **CMake 3.23+**, **Ninja** et un dépôt **CyNNL** voisin. La compilation GPU nécessite aussi un pilote Vulkan 1.3 ; Slang est détecté ou téléchargé par CMake. Sous Windows, utilisez un terminal développeur Visual Studio.
 
 ```sh
 git clone https://github.com/MrMybal/CyNNL.git
@@ -77,7 +77,7 @@ ctest --preset vk-release --output-on-failure
 ./build/vk-release/bench/cynrc-bench --only-bench
 ```
 
-Sous Windows, utilisez `build/vk-release/bench/cynrc-bench.exe`. Pour réutiliser une compilation CyNNL Vulkan compatible, ajoutez `-DCYNNL_BUILD_DIR=../CyNNL/build/vk-release`. Définissez `CYNRC_VK_DEVICE` avec une partie du nom du périphérique pour l’exemple et les tests GPU. Remplacez le compilateur de shaders avec `-DCYNRC_SLANGC_PATH=...` si nécessaire.
+Sous Windows, utilisez `build/vk-release/bench/cynrc-bench.exe`. CyNRC nécessite CyNNL 0.3.0 ou plus récent ; pour utiliser un paquet CyNNL installé au lieu du dépôt voisin, passez `-DCYNRC_USE_INSTALLED_CYNNL=ON`. Définissez `CYNRC_VK_DEVICE` avec une partie du nom du périphérique pour l’exemple et les tests GPU ; `CYNNL_VK_VALIDATION=1` active la couche de validation Khronos et `CYNNL_VK_DISABLE=push,coopvec,coopmat` exerce les solutions de repli. Remplacez le compilateur de shaders avec `-DCYNNL_SLANGC_PATH=...` si nécessaire.
 
 </details>
 

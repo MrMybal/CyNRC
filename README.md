@@ -53,7 +53,7 @@ This is a C++ library with source-built examples. Download or clone the full rep
 
 ## Source, build and required libraries
 
-Use a C++20 compiler, **CMake 3.22+**, **Ninja** and a sibling **CyNNL** checkout. The GPU build additionally requires a Vulkan 1.3 driver; Slang is detected or downloaded by CMake. On Windows, use a Visual Studio developer shell.
+Use a C++20 compiler, **CMake 3.23+**, **Ninja** and a sibling **CyNNL** checkout. The GPU build additionally requires a Vulkan 1.3 driver; Slang is detected or downloaded by CMake. On Windows, use a Visual Studio developer shell.
 
 ```sh
 git clone https://github.com/MrMybal/CyNNL.git
@@ -77,7 +77,7 @@ ctest --preset vk-release --output-on-failure
 ./build/vk-release/bench/cynrc-bench --only-bench
 ```
 
-On Windows, use `build/vk-release/bench/cynrc-bench.exe`. To reuse a compatible CyNNL Vulkan build, pass `-DCYNNL_BUILD_DIR=../CyNNL/build/vk-release`. Set `CYNRC_VK_DEVICE` to a device-name substring for the example and GPU tests. Override the shader compiler with `-DCYNRC_SLANGC_PATH=...` when needed.
+On Windows, use `build/vk-release/bench/cynrc-bench.exe`. CyNRC requires CyNNL 0.3.0 or later; to use an installed CyNNL package instead of the sibling checkout, pass `-DCYNRC_USE_INSTALLED_CYNNL=ON`. Set `CYNRC_VK_DEVICE` to a device-name substring for the example and GPU tests; `CYNNL_VK_VALIDATION=1` enables the Khronos validation layer and `CYNNL_VK_DISABLE=push,coopvec,coopmat` exercises the fallbacks. Override the shader compiler with `-DCYNNL_SLANGC_PATH=...` when needed.
 
 </details>
 

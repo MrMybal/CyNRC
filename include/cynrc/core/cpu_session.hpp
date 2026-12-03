@@ -14,12 +14,18 @@
 
 namespace cynrc {
 
+// Seed of training step `step` of frame `frameIndex` for the reservoir gather (cynnl::gatherIndex),
+// shared by CpuNrcSession::resolveAndTrain and VkNrcSession::recordTrain.
+[[nodiscard]] constexpr uint64_t nrcTrainBatchSeed(uint64_t frameIndex, uint32_t step) noexcept {
+    return (frameIndex << 32u) | step;
+}
+
 struct NrcTrainStats {
     uint32_t resolvedSamples = 0u;
     uint32_t bootstrapQueries = 0u;
-    uint32_t stepsExecuted = 0u;
+    uint32_t stepsExecuted = 0u;     // optimizer steps applied this frame (empty / non-finite steps are skipped)
     float lastLoss = 0.0f;
-    uint64_t totalTrainSteps = 0ull;
+    uint64_t totalTrainSteps = 0ull; // optimizer steps applied since creation / reset
 };
 
 struct ResolvedTrainingData {
@@ -60,7 +66,8 @@ public:
                                                               std::span<const NrcTrainVertex> vertices,
                                                               bool allowBootstrap = true) const;
 
-    // Full online self-training step: resolveTrainingTargets -> deterministic shuffle/mini-batch -> CyNNL trainStep
+    // Full online self-training step: resolveTrainingTargets -> CyNNL trainStepGather (deterministic
+    // reservoir mini-batches, identical to the GPU GatherKernel rule)
     NrcTrainStats resolveAndTrain(std::span<const NrcTrainRecord> records,
                                   std::span<const NrcTrainVertex> vertices,
                                   uint32_t stepsOverride = 0u);
@@ -76,14 +83,15 @@ public:
     [[nodiscard]] const NrcConfig& config() const noexcept { return cfg_; }
     [[nodiscard]] const NrcSpaceParams& spaceParams() const noexcept { return space_; }
     [[nodiscard]] uint64_t frameIndex() const noexcept { return frameIndex_; }
-    [[nodiscard]] uint64_t totalTrainSteps() const noexcept { return totalTrainSteps_; }
+    // Optimizer steps applied by the cache network (its MLP step counter): steps without samples or
+    // with non-finite gradients are not counted.
+    [[nodiscard]] uint64_t totalTrainSteps() const noexcept;
 
 private:
     NrcConfig cfg_{};
     NrcSpaceParams space_{};
     cynnl::CpuNetwork network_;
     uint64_t frameIndex_ = 0ull;
-    uint64_t totalTrainSteps_ = 0ull;
 };
 
 } // namespace cynrc

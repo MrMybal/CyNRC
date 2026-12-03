@@ -4,7 +4,7 @@ title: Performances et qualité
 description: Reproduire les mesures GPU et comparer le cache au moteur de référence fourni.
 section: Référence
 order: 21
-sourceRevision: 1
+sourceRevision: 2
 ---
 
 ## Méthode de mesure {#method}
@@ -58,4 +58,4 @@ Ces valeurs correspondent à la scène d’exemple et à ses paramètres d’éc
 
 ## Mémoire et choix du backend {#memory}
 
-Réduisez la taille des blocs d’inférence lorsque les tampons temporaires CyNNL dominent la mémoire, et adaptez les capacités des requêtes et du raster à l’usage réel. Le découpage ne supprime pas les tampons complets exposés à l’hôte. En GI raster, réduire la résolution des requêtes économise généralement plus d’inférence qu’optimiser les petites passes de compactage et de composition. Les instantanés inline ajoutent un coût de synchronisation ; mesurez leur rafraîchissement séparément.
+Adaptez les capacités des requêtes et du raster à l’usage réel : avec l’inférence fusionnée de CyNNL 0.3, ce sont elles, et non des tampons temporaires d’inférence, qui fixent le coût mémoire. En GI raster, réduire la résolution des requêtes économise généralement plus d’inférence qu’optimiser les petites passes de compactage et de composition. Les shaders inline lisent les tampons d’entraînement vivants : ils n’ajoutent aucun coût de synchronisation au-delà d’une barrière après l’entraînement.

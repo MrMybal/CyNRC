@@ -5,14 +5,14 @@ description: Compile the CPU or Vulkan library and render the bundled Cornell Bo
 section: Guide
 parent: overview
 order: 1
-revision: 1
+revision: 2
 ---
 
 ## Requirements {#requirements}
 
-Use a C++20 compiler, CMake 3.22+ and Ninja. Keep a CyNNL checkout next to CyNRC, or supply its location with `CYNNL_DIR`. Tests fetch doctest 2.4.11 during configuration. The first dependency download needs network access.
+Use a C++20 compiler, CMake 3.23+ and Ninja. Keep a CyNNL checkout next to CyNRC, or supply its location with `CYNNL_DIR`. Tests fetch doctest 2.4.11 during configuration. The first dependency download needs network access.
 
-The optional GPU build needs Vulkan 1.3 and a compatible driver. Its CMake scripts locate Slang or download the official compiler (default 2026.23). You can set `CYNRC_SLANGC_PATH` explicitly. On Windows, run from a Visual Studio developer shell with MSVC, CMake and Ninja available.
+The optional GPU build needs Vulkan 1.3 and a compatible driver. Its CMake scripts locate Slang or download the official compiler (default 2026.23). Slang comes from CyNNL’s CMake scripts; set `CYNNL_SLANGC_PATH` to use another `slangc` of the pinned version. On Windows, run from a Visual Studio developer shell with MSVC, CMake and Ninja available.
 
 ## Get the sources {#source}
 
@@ -40,7 +40,7 @@ cmake --build --preset vk-release
 ctest --preset vk-release --output-on-failure
 ```
 
-This also builds `cynrc_vk`, GPU tests and `cynrc-bench`. CyNNL is built in an isolated sub-build in Vulkan mode. To reuse a compatible existing build, add `-DCYNNL_BUILD_DIR=../CyNNL/build/vk-release` at configuration time.
+This also builds `cynrc_vk`, GPU tests and `cynrc-bench`. CyNNL 0.3 is built as a subproject in the same build tree. To use an installed CyNNL package instead, add `-DCYNRC_USE_INSTALLED_CYNNL=ON` at configuration time.
 
 ## Render the example {#render}
 

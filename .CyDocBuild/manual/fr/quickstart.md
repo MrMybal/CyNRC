@@ -5,14 +5,14 @@ description: Compiler la bibliothèque CPU ou Vulkan et rendre la Cornell Box fo
 section: Guide
 parent: overview
 order: 1
-sourceRevision: 1
+sourceRevision: 2
 ---
 
 ## Prérequis {#requirements}
 
-Utilisez un compilateur C++20, CMake 3.22+ et Ninja. Placez les sources de CyNNL à côté de CyNRC, ou indiquez leur emplacement avec `CYNNL_DIR`. Les tests récupèrent doctest 2.4.11 à la configuration. Le premier téléchargement des dépendances nécessite un accès réseau.
+Utilisez un compilateur C++20, CMake 3.23+ et Ninja. Placez les sources de CyNNL à côté de CyNRC, ou indiquez leur emplacement avec `CYNNL_DIR`. Les tests récupèrent doctest 2.4.11 à la configuration. Le premier téléchargement des dépendances nécessite un accès réseau.
 
-La compilation GPU optionnelle nécessite Vulkan 1.3 et un pilote compatible. Les scripts CMake trouvent Slang ou téléchargent le compilateur officiel (2026.23 par défaut). Vous pouvez définir explicitement `CYNRC_SLANGC_PATH`. Sous Windows, utilisez un terminal développeur Visual Studio disposant de MSVC, CMake et Ninja.
+La compilation GPU optionnelle nécessite Vulkan 1.3 et un pilote compatible. Les scripts CMake trouvent Slang ou téléchargent le compilateur officiel (2026.23 par défaut). Slang vient des scripts CMake de CyNNL ; définissez `CYNNL_SLANGC_PATH` pour utiliser un autre `slangc` de la version imposée. Sous Windows, utilisez un terminal développeur Visual Studio disposant de MSVC, CMake et Ninja.
 
 ## Récupérer les sources {#source}
 
@@ -40,7 +40,7 @@ cmake --build --preset vk-release
 ctest --preset vk-release --output-on-failure
 ```
 
-Cette configuration compile aussi `cynrc_vk`, les tests GPU et `cynrc-bench`. En mode Vulkan, CyNNL est compilé dans un sous-projet isolé. Pour réutiliser une compilation existante compatible, ajoutez `-DCYNNL_BUILD_DIR=../CyNNL/build/vk-release` lors de la configuration.
+Cette configuration compile aussi `cynrc_vk`, les tests GPU et `cynrc-bench`. CyNNL 0.3 est compilé comme sous-projet dans le même arbre de compilation. Pour utiliser un paquet CyNNL installé, ajoutez `-DCYNRC_USE_INSTALLED_CYNNL=ON` lors de la configuration.
 
 ## Rendre l’exemple {#render}
 

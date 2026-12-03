@@ -7,15 +7,16 @@
 #include "cornell_pathtrace_nrc_spv.hpp"
 #include "cornell_pathtrace_ref_spv.hpp"
 
+#include "cynnl/vk/compute_kernel.hpp"
+
 #include <algorithm>
 #include <array>
 #include <span>
+#include <vector>
 
 namespace cynrc::vk {
 
 namespace {
-
-constexpr uint32_t kCornellDescRing = 32u;
 
 struct CornellGpuParams {
     float lightCenter[3];
@@ -46,109 +47,16 @@ struct CornellGpuParams {
 };
 static_assert(sizeof(CornellGpuParams) == 96);
 
-struct PipelineObj {
-    VkDescriptorSetLayout descLayout = VK_NULL_HANDLE;
-    VkPipelineLayout pipeLayout = VK_NULL_HANDLE;
-    VkPipeline pipeline = VK_NULL_HANDLE;
-    std::array<VkDescriptorSet, kCornellDescRing> sets{};
-    uint32_t nextIdx = 0u;
-
-    VkDescriptorSet nextSet() noexcept {
-        VkDescriptorSet s = sets[nextIdx];
-        nextIdx = (nextIdx + 1u) % kCornellDescRing;
-        return s;
-    }
-
-    void destroy(const cynnl::vk::VkContext& ctx) noexcept {
-        const auto& tbl = ctx.table();
-        if (pipeline != VK_NULL_HANDLE) { tbl.vkDestroyPipeline(ctx.device(), pipeline, nullptr); pipeline = VK_NULL_HANDLE; }
-        if (pipeLayout != VK_NULL_HANDLE) { tbl.vkDestroyPipelineLayout(ctx.device(), pipeLayout, nullptr); pipeLayout = VK_NULL_HANDLE; }
-        if (descLayout != VK_NULL_HANDLE) { tbl.vkDestroyDescriptorSetLayout(ctx.device(), descLayout, nullptr); descLayout = VK_NULL_HANDLE; }
-    }
-};
-
-Status createPipeline(const cynnl::vk::VkContext& ctx,
-                      VkDescriptorPool pool,
-                      std::span<const uint32_t> spv,
-                      const char* entry,
-                      uint32_t bindingCount,
-                      PipelineObj& out) {
-    const auto& tbl = ctx.table();
-    std::vector<VkDescriptorSetLayoutBinding> bindings(bindingCount);
-    for (uint32_t i = 0u; i < bindingCount; ++i) {
-        bindings[i].binding = i;
-        bindings[i].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
-        bindings[i].descriptorCount = 1u;
-        bindings[i].stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
-    }
-
-    VkDescriptorSetLayoutCreateInfo dslci{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
-    dslci.bindingCount = bindingCount;
-    dslci.pBindings = bindings.data();
-    if (tbl.vkCreateDescriptorSetLayout(ctx.device(), &dslci, nullptr, &out.descLayout) != VK_SUCCESS) {
-        return Status::error(StatusCode::IoError, "VkCornellRenderer: vkCreateDescriptorSetLayout failed");
-    }
-
-    VkPushConstantRange pcr{VK_SHADER_STAGE_COMPUTE_BIT, 0u, sizeof(CornellGpuParams)};
-    VkPipelineLayoutCreateInfo plci{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
-    plci.setLayoutCount = 1u;
-    plci.pSetLayouts = &out.descLayout;
-    plci.pushConstantRangeCount = 1u;
-    plci.pPushConstantRanges = &pcr;
-    if (tbl.vkCreatePipelineLayout(ctx.device(), &plci, nullptr, &out.pipeLayout) != VK_SUCCESS) {
-        return Status::error(StatusCode::IoError, "VkCornellRenderer: vkCreatePipelineLayout failed");
-    }
-
-    VkShaderModuleCreateInfo smci{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
-    smci.codeSize = spv.size() * sizeof(uint32_t);
-    smci.pCode = spv.data();
-    VkShaderModule mod = VK_NULL_HANDLE;
-    if (tbl.vkCreateShaderModule(ctx.device(), &smci, nullptr, &mod) != VK_SUCCESS) {
-        return Status::error(StatusCode::IoError, "VkCornellRenderer: vkCreateShaderModule failed");
-    }
-
-    VkPipelineShaderStageCreateInfo stg{VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO};
-    stg.stage = VK_SHADER_STAGE_COMPUTE_BIT;
-    stg.module = mod;
-    stg.pName = entry;
-
-    VkComputePipelineCreateInfo cpci{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
-    cpci.stage = stg;
-    cpci.layout = out.pipeLayout;
-    const VkResult res = tbl.vkCreateComputePipelines(ctx.device(), VK_NULL_HANDLE, 1u, &cpci, nullptr, &out.pipeline);
-    tbl.vkDestroyShaderModule(ctx.device(), mod, nullptr);
-    if (res != VK_SUCCESS) {
-        return Status::error(StatusCode::IoError, std::string("VkCornellRenderer: pipeline failed for ") + entry);
-    }
-
-    std::array<VkDescriptorSetLayout, kCornellDescRing> layouts{};
-    layouts.fill(out.descLayout);
-    VkDescriptorSetAllocateInfo dsai{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
-    dsai.descriptorPool = pool;
-    dsai.descriptorSetCount = kCornellDescRing;
-    dsai.pSetLayouts = layouts.data();
-    if (tbl.vkAllocateDescriptorSets(ctx.device(), &dsai, out.sets.data()) != VK_SUCCESS) {
-        return Status::error(StatusCode::IoError, "VkCornellRenderer: vkAllocateDescriptorSets failed");
-    }
-    return Status::success();
-}
-
-void writeDescs(const cynnl::vk::VkContext& ctx,
-                VkDescriptorSet set,
-                std::span<const cynnl::vk::BufferSlice> bufs) {
-    std::array<VkDescriptorBufferInfo, 8> infos{};
-    std::array<VkWriteDescriptorSet, 8> writes{};
-    for (size_t i = 0; i < bufs.size(); ++i) {
-        infos[i] = {bufs[i].buffer, bufs[i].offset, bufs[i].size};
-        writes[i] = VkWriteDescriptorSet{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
-        writes[i].dstSet = set;
-        writes[i].dstBinding = static_cast<uint32_t>(i);
-        writes[i].descriptorCount = 1u;
-        writes[i].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
-        writes[i].pBufferInfo = &infos[i];
-    }
-    ctx.table().vkUpdateDescriptorSets(ctx.device(), static_cast<uint32_t>(bufs.size()),
-                                       writes.data(), 0u, nullptr);
+Result<cynnl::vk::ComputeKernel> makeKernel(const cynnl::vk::VkContext& ctx,
+                                            std::span<const uint32_t> spv,
+                                            const char* entry,
+                                            uint32_t bindingCount) {
+    cynnl::vk::ComputeKernelDesc d{};
+    d.spirv = spv;
+    d.entryPoint = entry;
+    d.storageBufferCount = bindingCount;
+    d.pushConstantBytes = sizeof(CornellGpuParams);
+    return cynnl::vk::ComputeKernel::create(ctx, d);
 }
 
 CornellGpuParams makeBaseParams(const CornellSceneParams& scene, uint32_t w, uint32_t h, uint32_t frameIdx) noexcept {
@@ -168,15 +76,15 @@ CornellGpuParams makeBaseParams(const CornellSceneParams& scene, uint32_t w, uin
 } // namespace
 
 struct VkCornellRenderer::Impl {
-    const cynnl::vk::VkContext* ctx = nullptr;
+    cynnl::vk::VkContext ctx;
     uint32_t width = 0u;
     uint32_t height = 0u;
     uint32_t pixelCount = 0u;
 
-    VkDescriptorPool descPool = VK_NULL_HANDLE;
-    PipelineObj pipeRef;
-    PipelineObj pipeNrc;
-    PipelineObj pipeGbuf;
+    cynnl::vk::DescriptorArena arena; // only without VK_KHR_push_descriptor (implicit recycling)
+    cynnl::vk::ComputeKernel kRef;
+    cynnl::vk::ComputeKernel kNrc;
+    cynnl::vk::ComputeKernel kGbuf;
 
     cynnl::vk::GpuBuffer hdrFb;
     cynnl::vk::GpuBuffer gPosRough;
@@ -187,24 +95,22 @@ struct VkCornellRenderer::Impl {
     cynnl::vk::GpuBuffer indirectGiOut;
     cynnl::vk::GpuBuffer readbackStaging;
 
-    ~Impl() {
-        if (ctx == nullptr) return;
-        pipeRef.destroy(*ctx);
-        pipeNrc.destroy(*ctx);
-        pipeGbuf.destroy(*ctx);
-        if (descPool != VK_NULL_HANDLE) {
-            ctx->table().vkDestroyDescriptorPool(ctx->device(), descPool, nullptr);
-            descPool = VK_NULL_HANDLE;
+    Status run(cynnl::vk::ComputeKernel& k, VkCommandBuffer cmd, std::span<const cynnl::vk::BufferSlice> bufs,
+               const CornellGpuParams& pc, cynnl::vk::BindingHint hint) {
+        if (auto st = k.bind(cmd, bufs, &pc, sizeof(pc), arena.valid() ? &arena : nullptr, hint); !st.ok()) {
+            return st;
         }
+        k.dispatch(cmd, (width + 7u) / 8u, (height + 7u) / 8u, 1u);
+        return Status::success();
     }
 
     Result<std::vector<Vec3>> downloadFloat4Image(VkQueue queue, VkCommandPool pool,
                                                   const cynnl::vk::GpuBuffer& src,
                                                   bool divideByAlpha) const {
         const VkDeviceSize bytes = static_cast<VkDeviceSize>(pixelCount) * 4u * sizeof(float);
-        if (auto st = cynnl::vk::submitOneShot(*ctx, queue, pool, [&](VkCommandBuffer cmd) {
+        if (auto st = cynnl::vk::submitOneShot(ctx, queue, pool, [&](VkCommandBuffer cmd) {
             VkBufferCopy cp{0u, 0u, bytes};
-            ctx->table().vkCmdCopyBuffer(cmd, src.handle(), readbackStaging.handle(), 1u, &cp);
+            ctx.table().vkCmdCopyBuffer(cmd, src.handle(), readbackStaging.handle(), 1u, &cp);
         }); !st.ok()) {
             return st;
         }
@@ -234,27 +140,26 @@ Result<VkCornellRenderer> VkCornellRenderer::create(const cynnl::vk::VkContext& 
     }
 
     auto impl = std::make_unique<Impl>();
-    impl->ctx = &ctx;
+    impl->ctx = ctx;
     impl->width = width;
     impl->height = height;
     impl->pixelCount = width * height;
 
-    const uint32_t maxSets = 3u * kCornellDescRing;
-    VkDescriptorPoolSize poolSz{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, maxSets * 8u};
-    VkDescriptorPoolCreateInfo dpci{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
-    dpci.maxSets = maxSets;
-    dpci.poolSizeCount = 1u;
-    dpci.pPoolSizes = &poolSz;
-    if (ctx.table().vkCreateDescriptorPool(ctx.device(), &dpci, nullptr, &impl->descPool) != VK_SUCCESS) {
-        return Status::error(StatusCode::IoError, "VkCornellRenderer: vkCreateDescriptorPool failed");
+    if (!ctx.capabilities().supportsPushDescriptor) {
+        auto arena = cynnl::vk::DescriptorArena::create(ctx);
+        if (!arena.ok()) return arena.status();
+        impl->arena = std::move(arena.value());
     }
-
-    if (auto s = createPipeline(ctx, impl->descPool, shaders::getCornellPathtraceRefSpv(),
-                                "mainCornellReference", 1u, impl->pipeRef); !s.ok()) return s;
-    if (auto s = createPipeline(ctx, impl->descPool, shaders::getCornellPathtraceNrcSpv(),
-                                "mainCornellPathTraceNrc", 7u, impl->pipeNrc); !s.ok()) return s;
-    if (auto s = createPipeline(ctx, impl->descPool, shaders::getCornellGbufferSpv(),
-                                "mainCornellGBuffer", 5u, impl->pipeGbuf); !s.ok()) return s;
+    auto mk = [&](cynnl::vk::ComputeKernel& dst, std::span<const uint32_t> spv, const char* entry,
+                  uint32_t bindings) -> Status {
+        auto k = makeKernel(ctx, spv, entry, bindings);
+        if (!k.ok()) return k.status();
+        dst = std::move(k.value());
+        return Status::success();
+    };
+    if (auto s = mk(impl->kRef, shaders::getCornellPathtraceRefSpv(), "mainCornellReference", 1u); !s.ok()) return s;
+    if (auto s = mk(impl->kNrc, shaders::getCornellPathtraceNrcSpv(), "mainCornellPathTraceNrc", 7u); !s.ok()) return s;
+    if (auto s = mk(impl->kGbuf, shaders::getCornellGbufferSpv(), "mainCornellGBuffer", 5u); !s.ok()) return s;
 
     const VkDeviceSize imgBytes = static_cast<VkDeviceSize>(impl->pixelCount) * 4u * sizeof(float);
     constexpr VkBufferUsageFlags kStorage =
@@ -286,16 +191,15 @@ Result<VkCornellRenderer> VkCornellRenderer::create(const cynnl::vk::VkContext& 
     return renderer;
 }
 
-void VkCornellRenderer::recordPathTraceNrc(VkCommandBuffer cmd,
-                                           const CornellSceneParams& scene,
-                                           VkNrcSession& session,
-                                           uint32_t frameIndex,
-                                           uint32_t spp,
-                                           uint32_t trainPixelStride,
-                                           bool runTraining,
-                                           bool forceFirstBounce,
-                                           bool resetAccum) {
-    VkDescriptorSet ds = impl_->pipeNrc.nextSet();
+Status VkCornellRenderer::recordPathTraceNrc(VkCommandBuffer cmd,
+                                             const CornellSceneParams& scene,
+                                             VkNrcSession& session,
+                                             uint32_t frameIndex,
+                                             uint32_t spp,
+                                             uint32_t trainPixelStride,
+                                             bool runTraining,
+                                             bool forceFirstBounce,
+                                             bool resetAccum) {
     const std::array<cynnl::vk::BufferSlice, 7> bufs = {
         impl_->hdrFb.slice(),
         session.queryBuffer(),
@@ -305,7 +209,6 @@ void VkCornellRenderer::recordPathTraceNrc(VkCommandBuffer cmd,
         session.trainVertexBuffer(),
         session.trainVertexCountBuffer()
     };
-    writeDescs(*impl_->ctx, ds, bufs);
 
     CornellGpuParams pc = makeBaseParams(scene, impl_->width, impl_->height, frameIndex);
     pc.sppOffset = 0u;
@@ -323,18 +226,16 @@ void VkCornellRenderer::recordPathTraceNrc(VkCommandBuffer cmd,
     pc.spreadTerminationC = session.config().spreadTerminationC;
     pc.trainSpreadTerminationC = session.config().trainSpreadTerminationC;
 
-    const auto& tbl = impl_->ctx->table();
-    tbl.vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, impl_->pipeNrc.pipeline);
-    tbl.vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, impl_->pipeNrc.pipeLayout, 0u, 1u, &ds, 0u, nullptr);
-    tbl.vkCmdPushConstants(cmd, impl_->pipeNrc.pipeLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0u, sizeof(pc), &pc);
-    tbl.vkCmdDispatch(cmd, (impl_->width + 7u) / 8u, (impl_->height + 7u) / 8u, 1u);
-    impl_->ctx->barrierComputeToCompute(cmd);
+    if (auto st = impl_->run(impl_->kNrc, cmd, bufs, pc, cynnl::vk::BindingHint::Static); !st.ok()) {
+        return st;
+    }
+    impl_->ctx.barrierComputeToCompute(cmd);
+    return Status::success();
 }
 
-void VkCornellRenderer::recordGenerateGBuffer(VkCommandBuffer cmd,
-                                              const CornellSceneParams& scene,
-                                              uint32_t frameIndex) {
-    VkDescriptorSet ds = impl_->pipeGbuf.nextSet();
+Status VkCornellRenderer::recordGenerateGBuffer(VkCommandBuffer cmd,
+                                                const CornellSceneParams& scene,
+                                                uint32_t frameIndex) {
     const std::array<cynnl::vk::BufferSlice, 5> bufs = {
         impl_->gPosRough.slice(),
         impl_->gNormalValid.slice(),
@@ -342,15 +243,12 @@ void VkCornellRenderer::recordGenerateGBuffer(VkCommandBuffer cmd,
         impl_->gSpecular.slice(),
         impl_->gDirectLighting.slice()
     };
-    writeDescs(*impl_->ctx, ds, bufs);
-
-    CornellGpuParams pc = makeBaseParams(scene, impl_->width, impl_->height, frameIndex);
-    const auto& tbl = impl_->ctx->table();
-    tbl.vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, impl_->pipeGbuf.pipeline);
-    tbl.vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, impl_->pipeGbuf.pipeLayout, 0u, 1u, &ds, 0u, nullptr);
-    tbl.vkCmdPushConstants(cmd, impl_->pipeGbuf.pipeLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0u, sizeof(pc), &pc);
-    tbl.vkCmdDispatch(cmd, (impl_->width + 7u) / 8u, (impl_->height + 7u) / 8u, 1u);
-    impl_->ctx->barrierComputeToCompute(cmd);
+    const CornellGpuParams pc = makeBaseParams(scene, impl_->width, impl_->height, frameIndex);
+    if (auto st = impl_->run(impl_->kGbuf, cmd, bufs, pc, cynnl::vk::BindingHint::Static); !st.ok()) {
+        return st;
+    }
+    impl_->ctx.barrierComputeToCompute(cmd);
+    return Status::success();
 }
 
 Result<std::vector<Vec3>> VkCornellRenderer::renderReference(VkQueue queue,
@@ -364,10 +262,9 @@ Result<std::vector<Vec3>> VkCornellRenderer::renderReference(VkQueue queue,
     constexpr uint32_t kChunkSpp = 32u;
     for (uint32_t done = 0u; done < totalSpp; done += kChunkSpp) {
         const uint32_t thisSpp = std::min(kChunkSpp, totalSpp - done);
-        auto st = cynnl::vk::submitOneShot(*impl_->ctx, queue, pool, [&](VkCommandBuffer cmd) {
-            VkDescriptorSet ds = impl_->pipeRef.nextSet();
+        Status recSt = Status::success();
+        auto st = cynnl::vk::submitOneShot(impl_->ctx, queue, pool, [&](VkCommandBuffer cmd) {
             const std::array<cynnl::vk::BufferSlice, 1> bufs = {impl_->hdrFb.slice()};
-            writeDescs(*impl_->ctx, ds, bufs);
 
             CornellGpuParams pc = makeBaseParams(scene, impl_->width, impl_->height, frameSeed);
             pc.sppOffset = done;
@@ -377,13 +274,10 @@ Result<std::vector<Vec3>> VkCornellRenderer::renderReference(VkQueue queue,
             if (indirectOnly) pc.flags |= 4u;     // indirectOnlyRef
             if (centerPrimary) pc.flags |= 32u;   // center-aligned primary ray (for G-Buffer GI comparison)
 
-            const auto& tbl = impl_->ctx->table();
-            tbl.vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, impl_->pipeRef.pipeline);
-            tbl.vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, impl_->pipeRef.pipeLayout, 0u, 1u, &ds, 0u, nullptr);
-            tbl.vkCmdPushConstants(cmd, impl_->pipeRef.pipeLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0u, sizeof(pc), &pc);
-            tbl.vkCmdDispatch(cmd, (impl_->width + 7u) / 8u, (impl_->height + 7u) / 8u, 1u);
+            recSt = impl_->run(impl_->kRef, cmd, bufs, pc, cynnl::vk::BindingHint::Static);
         });
         if (!st.ok()) return st;
+        if (!recSt.ok()) return recSt;
     }
 
     return impl_->downloadFloat4Image(queue, pool, impl_->hdrFb, /*divideByAlpha=*/true);
@@ -406,16 +300,21 @@ Result<std::vector<Vec3>> VkCornellRenderer::runNrcFrame(VkQueue queue,
     const uint32_t passes = std::max(spp, 1u);
     for (uint32_t p = 0u; p < passes; ++p) {
         const bool doTrainThisPass = runTraining && (p + 1u == passes);
-        auto st = cynnl::vk::submitOneShot(*impl_->ctx, queue, pool, [&](VkCommandBuffer cmd) {
+        Status recSt = Status::success();
+        auto st = cynnl::vk::submitOneShot(impl_->ctx, queue, pool, [&](VkCommandBuffer cmd) {
             session.recordBeginFrame(cmd);
-            recordPathTraceNrc(cmd, scene, session, frameIndex + p * 997u, 1u,
-                               trainPixelStride, doTrainThisPass, forceFirstBounce, /*resetAccum=*/(p == 0u));
-            session.recordResolveQueries(cmd, impl_->hdrFb.slice(), impl_->pixelCount, useEma, /*useAtomicAccum=*/false);
-            if (doTrainThisPass) {
-                session.recordTrain(cmd, trainStepsOverride);
+            recSt = recordPathTraceNrc(cmd, scene, session, frameIndex + p * 997u, 1u,
+                                       trainPixelStride, doTrainThisPass, forceFirstBounce, /*resetAccum=*/(p == 0u));
+            if (recSt.ok()) {
+                recSt = session.recordResolveQueries(cmd, impl_->hdrFb.slice(), impl_->pixelCount, useEma,
+                                                     /*useAtomicAccum=*/false);
+            }
+            if (recSt.ok() && doTrainThisPass) {
+                recSt = session.recordTrain(cmd, trainStepsOverride);
             }
         });
         if (!st.ok()) return st;
+        if (!recSt.ok()) return recSt;
     }
 
     if (!readbackImage) {
@@ -431,11 +330,15 @@ Result<std::vector<Vec3>> VkCornellRenderer::renderRasterGi(VkQueue queue,
                                                             RasterGiResolution resolution,
                                                             bool useEma,
                                                             bool addDirect) {
-    auto st = cynnl::vk::submitOneShot(*impl_->ctx, queue, pool, [&](VkCommandBuffer cmd) {
-        recordGenerateGBuffer(cmd, scene, 1u);
-        session.recordRasterGi(cmd, rasterGiInputs(resolution), impl_->indirectGiOut.slice(), useEma);
+    Status recSt = Status::success();
+    auto st = cynnl::vk::submitOneShot(impl_->ctx, queue, pool, [&](VkCommandBuffer cmd) {
+        recSt = recordGenerateGBuffer(cmd, scene, 1u);
+        if (recSt.ok()) {
+            recSt = session.recordRasterGi(cmd, rasterGiInputs(resolution), impl_->indirectGiOut.slice(), useEma);
+        }
     });
     if (!st.ok()) return st;
+    if (!recSt.ok()) return recSt;
 
     auto giRes = impl_->downloadFloat4Image(queue, pool, impl_->indirectGiOut, /*divideByAlpha=*/false);
     if (!giRes.ok() || !addDirect) {

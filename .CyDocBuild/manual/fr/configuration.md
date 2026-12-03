@@ -5,7 +5,7 @@ description: Choisir le préréglage, la normalisation spatiale, la radiométrie
 section: Guide
 parent: overview
 order: 2
-sourceRevision: 2
+sourceRevision: 3
 ---
 
 ## Préréglages {#presets}
@@ -28,7 +28,7 @@ Créez une configuration avec `NrcConfig::makePreset(preset, sceneMin, sceneMax)
 
 ## Conventions de radiance {#radiometry}
 
-La factorisation de la réflectance est activée par défaut. L’entraînement démodule la radiance avec les réflectances diffuse et spéculaire et un plancher epsilon ; les requêtes remodulent la prédiction. Fournissez des radiances et albédos linéaires, plutôt que des valeurs RGB encodées pour l’affichage.
+La factorisation de la réflectance est activée par défaut. L’entraînement divise chaque canal de radiance par son facteur de réflectance plus `demodEpsilon` ; les requêtes multiplient la prédiction par ce même `facteur + demodEpsilon`, si bien que l’aller-retour est exact. Un canal de réflectance nulle reste noir après remodulation. Les fonctions C++ `remodulateRadiance` et Slang `cynrcRemodulateRadiance` prennent l’epsilon explicitement : passez `NrcSpaceParams::demodEpsilon`. Fournissez des radiances et albédos linéaires, plutôt que des valeurs RGB encodées pour l’affichage.
 
 Utilisez `cacheIndirectOnly = false` pour les requêtes de radiance totale du path tracing. Pour un tampon d’éclairage indirect raster, définissez `cacheIndirectOnly = true` avant de créer la session et construisez des données d’entraînement cohérentes. Ajoutez une seule fois l’éclairage indirect obtenu à l’éclairage direct du moteur. Cette option modifie la résolution des cibles d’entraînement ; elle ne transforme pas un modèle déjà entraîné en radiance totale en modèle indirect seul.
 
@@ -38,7 +38,7 @@ Utilisez `cacheIndirectOnly = false` pour les requêtes de radiance totale du pa
 | --- | --- | --- |
 | `trainBatchSize` | 16384 | Échantillons par étape d’optimisation |
 | `trainStepsPerFrame` | 2 | Étapes sans remplacement explicite |
-| `maxSuffixBounces` | 4 | Longueur maximale du suffixe d’entraînement |
+| `maxSuffixBounces` | 4 | Longueur maximale du suffixe d’entraînement, hors terminal d’amorçage (le rendu GPU Cornell fourni accepte jusqu’à `kCornellGpuMaxSuffixBounces` = 6) |
 | `bootstrapMinTrainSteps` | 1 | Préchauffage avant amorçage par le cache |
 | `learningRate` / `encodingLearningRate` | 0.01 / 0.02 | Taux d’apprentissage du MLP et des encodages |
 | `enableEma` / `emaDecay` | true / 0.99 | Poids lissés pour l’inférence |

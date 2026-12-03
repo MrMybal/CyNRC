@@ -5,7 +5,7 @@ description: Compiler la bibliothèque CPU ou Vulkan et rendre la Cornell Box fo
 section: Guide
 parent: overview
 order: 1
-sourceRevision: 2
+sourceRevision: 3
 ---
 
 ## Prérequis {#requirements}
@@ -30,7 +30,7 @@ cmake --build --preset cpu-release
 ctest --preset cpu-release --output-on-failure
 ```
 
-Ces commandes produisent `cynrc_core` et l’exécutable de tests CPU sans Vulkan ni Slang. Utilisez `cpu-debug` pour la configuration Debug. Désactivez les tests avec `-DCYNRC_BUILD_TESTS=OFF` s’ils ne sont pas nécessaires.
+Ces commandes produisent `cynrc_core` et l’exécutable de tests CPU sans Vulkan ni Slang. Utilisez `cpu-debug` pour la configuration Debug et `cpu-asan` pour une version Debug instrumentée avec AddressSanitizer (et UndefinedBehaviorSanitizer avec GCC/Clang) ; `-DCYNRC_ENABLE_SANITIZERS=ON` fait de même pour n’importe quel preset. Sous Windows, lancez les exécutables ASan depuis un terminal développeur Visual Studio pour que la DLL d’exécution d’ASan soit trouvée. Désactivez les tests avec `-DCYNRC_BUILD_TESTS=OFF` s’ils ne sont pas nécessaires.
 
 ## Compilation Vulkan {#vulkan}
 

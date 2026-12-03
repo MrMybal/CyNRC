@@ -62,7 +62,7 @@ Vec3 CpuNrcSession::querySurface(const NrcSurfaceSample& sample,
     network_.infer(inArr, outArr, 1u, useEma, precision, 0u);
 
     const Vec3 pred = sanitizeAndClampRadiance(Vec3(outArr.data()), space_.maxTrainRadiance);
-    return remodulateRadiance(pred, sample.diffuseAlbedo, sample.specularAlbedo,
+    return remodulateRadiance(pred, sample.diffuseAlbedo, sample.specularAlbedo, space_.demodEpsilon,
                               (space_.radiometryFlags & kNrcSpaceFlagFactorize) != 0u);
 }
 
@@ -94,7 +94,8 @@ void CpuNrcSession::querySurfaces(std::span<const NrcSurfaceSample> samples,
             const Vec3 pred = sanitizeAndClampRadiance(
                 Vec3(rawOut.data() + static_cast<size_t>(i) * kNrcOutputDim),
                 space_.maxTrainRadiance);
-            outRadiance[i] = remodulateRadiance(pred, samples[i].diffuseAlbedo, samples[i].specularAlbedo, doRemod);
+            outRadiance[i] = remodulateRadiance(pred, samples[i].diffuseAlbedo, samples[i].specularAlbedo,
+                                               space_.demodEpsilon, doRemod);
         }
     });
 }
@@ -134,7 +135,8 @@ void CpuNrcSession::resolveQueries(std::span<const NrcQuery> queries,
             Vec3(rawOut.data() + static_cast<size_t>(i) * kNrcOutputDim),
             space_.maxTrainRadiance);
         const bool factorize = globalFactorize && ((q.flags & kNrcQueryFlagSkipDemod) == 0u);
-        const Vec3 scattered = remodulateRadiance(pred, Vec3(q.diffuseAlbedo), Vec3(q.specularAlbedo), factorize);
+        const Vec3 scattered = remodulateRadiance(pred, Vec3(q.diffuseAlbedo), Vec3(q.specularAlbedo),
+                                                   space_.demodEpsilon, factorize);
         const Vec3 contrib = Vec3(q.throughput) * scattered;
         if (isFinite(contrib)) {
             hdrFramebuffer[q.pixelIndex] += contrib;
@@ -210,7 +212,8 @@ ResolvedTrainingData CpuNrcSession::resolveTrainingTargets(std::span<const NrcTr
                 Vec3(bootPred.data() + static_cast<size_t>(bIdx) * kNrcOutputDim),
                 space_.maxTrainRadiance);
             const bool factorizeTerm = globalFactorize && ((tv.flags & kNrcVertexFlagSkipDemod) == 0u);
-            accumRadiance = remodulateRadiance(rawBoot, Vec3(tv.diffuseAlbedo), Vec3(tv.specularAlbedo), factorizeTerm);
+            accumRadiance = remodulateRadiance(rawBoot, Vec3(tv.diffuseAlbedo), Vec3(tv.specularAlbedo),
+                                               space_.demodEpsilon, factorizeTerm);
             if (indirectOnly) {
                 Vec3 termDirect = Vec3(tv.directRadiance);
                 if (isFinite(termDirect)) {

@@ -41,7 +41,7 @@ public void mainCompositeQueries(uint3 dtid : SV_DispatchThreadID) {
 
     bool globalFactorize = (pc.space.radiometryFlags & CYNRC_SPACE_FLAG_FACTORIZE) != 0u;
     bool factorize = globalFactorize && ((q.flags & CYNRC_QUERY_FLAG_SKIP_DEMOD) == 0u);
-    float3 scattered = cynrcRemodulateRadiance(pred, q.diffuseAlbedo, q.specularAlbedo, factorize);
+    float3 scattered = cynrcRemodulateRadiance(pred, q.diffuseAlbedo, q.specularAlbedo, pc.space.demodEpsilon, factorize);
     float3 contrib = q.throughput * scattered;
 
     if (!cynrcIsFinite3(contrib)) {

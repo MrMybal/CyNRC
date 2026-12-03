@@ -5,7 +5,7 @@ description: Compile the CPU or Vulkan library and render the bundled Cornell Bo
 section: Guide
 parent: overview
 order: 1
-revision: 2
+revision: 3
 ---
 
 ## Requirements {#requirements}
@@ -30,7 +30,7 @@ cmake --build --preset cpu-release
 ctest --preset cpu-release --output-on-failure
 ```
 
-This produces `cynrc_core` and the CPU test executable without Vulkan or Slang. Use `cpu-debug` for the Debug configuration. Disable tests with `-DCYNRC_BUILD_TESTS=OFF` when they are not needed.
+This produces `cynrc_core` and the CPU test executable without Vulkan or Slang. Use `cpu-debug` for the Debug configuration and `cpu-asan` for a Debug build instrumented with AddressSanitizer (plus UndefinedBehaviorSanitizer on GCC/Clang); `-DCYNRC_ENABLE_SANITIZERS=ON` does the same for any preset. On Windows, run the ASan executables from a Visual Studio developer shell so that the ASan runtime DLL is found. Disable tests with `-DCYNRC_BUILD_TESTS=OFF` when they are not needed.
 
 ## Vulkan build {#vulkan}
 

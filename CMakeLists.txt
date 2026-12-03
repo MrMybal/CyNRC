@@ -12,11 +12,28 @@ project(CyNRC
 option(CYNRC_ENABLE_VULKAN    "Build Vulkan 1.3 + Slang runtime (cynrc_vk)" ON)
 option(CYNRC_BUILD_TESTS      "Build unit, parity, and Cornell Box tests"   ON)
 option(CYNRC_BUILD_BENCHMARKS "Build Vulkan benchmarks (requires Vulkan)"   ON)
+option(CYNRC_ENABLE_SANITIZERS "Instrument everything (CyNRC, CyNNL, tests) with AddressSanitizer (+ UBSan on GCC/Clang)" OFF)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
+
+# Sanitizers are global so that CyNNL (built in the same tree) is instrumented too: MSVC's ASan
+# rejects linking instrumented and non-instrumented STL containers.
+if(CYNRC_ENABLE_SANITIZERS)
+    if(MSVC)
+        foreach(_cfg_var CMAKE_C_FLAGS_DEBUG CMAKE_CXX_FLAGS_DEBUG)
+            string(REGEX REPLACE "/RTC[1csu]*" "" ${_cfg_var} "${${_cfg_var}}") # /RTC is incompatible with ASan
+        endforeach()
+        add_compile_options(/fsanitize=address /Zi)
+        add_link_options(/INCREMENTAL:NO /DEBUG)
+    else()
+        add_compile_options(-fsanitize=address,undefined -fno-sanitize-recover=undefined -fno-omit-frame-pointer)
+        add_link_options(-fsanitize=address,undefined)
+    endif()
+    message(STATUS "CyNRC: sanitizers enabled")
+endif()
 
 # CyNRC modules are included by path, never through CMAKE_MODULE_PATH: CyNNL 0.3 (a subproject in
 # add_subdirectory mode) resolves its own include(FetchDeps) / include(SlangCompile) through the

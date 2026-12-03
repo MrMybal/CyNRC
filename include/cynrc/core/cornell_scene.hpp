@@ -48,6 +48,7 @@ struct CornellRenderConfig {
     uint32_t maxRenderBounces = 3u;   // Hard cap before forcing NRC query on render paths
     bool forceQueryAtFirstBounce = false; // If true, evaluates cache directly at bounce 1 (useful for demod stress test)
     bool useEmaForRender = true;
+    bool keepTrainingData = false; // renderCornellNrcFrameCpu returns the traced records and vertices
     uint64_t frameSeed = 1ull;
 };
 
@@ -82,6 +83,9 @@ struct CornellNrcFrameResult {
     uint32_t trainRecordCount = 0u;
     uint32_t trainVertexCount = 0u;
     NrcTrainStats trainStats{};
+    // Filled only when CornellRenderConfig::keepTrainingData is set.
+    std::vector<NrcTrainRecord> trainRecords;
+    std::vector<NrcTrainVertex> trainVertices;
 };
 
 CornellNrcFrameResult renderCornellNrcFrameCpu(const CornellSceneParams& scene,

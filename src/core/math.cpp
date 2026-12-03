@@ -90,13 +90,16 @@ Vec3 demodulateRadiance(Vec3 scatteredRadiance,
 Vec3 remodulateRadiance(Vec3 cachedRadiance,
                         Vec3 diffuseAlbedo,
                         Vec3 specularAlbedo,
+                        float demodEpsilon,
                         bool enableFactorization) noexcept {
     const Vec3 pos = vecMax(cachedRadiance, Vec3(0.0f));
     if (!enableFactorization) {
         return pos;
     }
     const Vec3 r = computeReflectanceFactor(diffuseAlbedo, specularAlbedo);
-    return pos * r;
+    const float eps = std::max(demodEpsilon, 1e-6f);
+    auto scale = [eps](float rc) noexcept { return rc > 0.0f ? rc + eps : 0.0f; };
+    return {pos.x * scale(r.x), pos.y * scale(r.y), pos.z * scale(r.z)};
 }
 
 Vec3 sanitizeAndClampRadiance(Vec3 radiance, float maxRadiance) noexcept {

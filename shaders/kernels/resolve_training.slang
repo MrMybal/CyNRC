@@ -26,6 +26,20 @@ ConstantBuffer<ResolveTrainingPC> pc;
 [[vk::binding(7, 0)]] RWStructuredBuffer<float>        gTrainTargets;
 [[vk::binding(8, 0)]] RWStructuredBuffer<uint>         gTrainSampleCount;
 
+// A vertex yields a training sample when it is valid and, under factorization, its reflectance
+// factor can be divided out (the same rule as CpuNrcSession::resolveTrainingTargets).
+bool cynrcEmitsTrainSample(NrcTrainVertex v, bool globalFactorize) {
+    if ((v.flags & CYNRC_VERTEX_FLAG_VALID) == 0u) {
+        return false;
+    }
+    bool factorize = globalFactorize && ((v.flags & CYNRC_VERTEX_FLAG_SKIP_DEMOD) == 0u);
+    if (factorize) {
+        float3 rf = cynrcComputeReflectanceFactor(v.diffuseAlbedo, v.specularAlbedo);
+        return max(rf.x, max(rf.y, rf.z)) >= 1e-4;
+    }
+    return true;
+}
+
 [shader("compute")]
 [numthreads(64, 1, 1)]
 public void mainResolveTraining(uint3 dtid : SV_DispatchThreadID) {
@@ -54,13 +68,32 @@ public void mainResolveTraining(uint3 dtid : SV_DispatchThreadID) {
         float3 rawBoot = float3(gBootPreds[pBase + 0u], gBootPreds[pBase + 1u], gBootPreds[pBase + 2u]);
         float3 cleanBoot = cynrcSanitizeAndClamp(rawBoot, pc.space.maxTrainRadiance);
         bool factorizeTerm = globalFactorize && ((tv.flags & CYNRC_VERTEX_FLAG_SKIP_DEMOD) == 0u);
-        accumRadiance = cynrcRemodulateRadiance(cleanBoot, tv.diffuseAlbedo, tv.specularAlbedo, factorizeTerm);
+        accumRadiance = cynrcRemodulateRadiance(cleanBoot, tv.diffuseAlbedo, tv.specularAlbedo, pc.space.demodEpsilon,
+                                                factorizeTerm);
         if (indirectOnly && cynrcIsFinite3(tv.directRadiance)) {
             accumRadiance = cynrcSanitizeAndClamp(accumRadiance + tv.directRadiance, pc.space.maxTrainRadiance * 4.0);
         }
     }
 
-    // 2. Walk suffix chain backward: L_total(v_i) = L_direct(v_i) + w_i * L_total(v_{i+1})
+    // 2. One atomic per record: reserve the samples this chain emits (valid vertices whose reflectance
+    //    factor is usable), then write them to consecutive slots.
+    uint emitCount = 0u;
+    for (uint k = 0u; k < chainLen; ++k) {
+        if (cynrcEmitsTrainSample(gVertices[rec.vertexOffset + k], globalFactorize)) {
+            ++emitCount;
+        }
+    }
+    if (emitCount == 0u) {
+        return;
+    }
+    uint outBase = 0u;
+    InterlockedAdd(gTrainSampleCount[0], emitCount, outBase);
+    if (outBase >= pc.maxTrainSamples) {
+        return;
+    }
+    uint emitted = 0u;
+
+    // 3. Walk suffix chain backward: L_total(v_i) = L_direct(v_i) + w_i * L_total(v_{i+1})
     for (int i = int(chainLen) - 1; i >= 0; --i) {
         NrcTrainVertex v = gVertices[rec.vertexOffset + uint(i)];
 
@@ -71,25 +104,18 @@ public void mainResolveTraining(uint3 dtid : SV_DispatchThreadID) {
         float3 totalScattered = cynrcSanitizeAndClamp(direct + indirect, pc.space.maxTrainRadiance * 4.0);
         accumRadiance = totalScattered;
 
-        if ((v.flags & CYNRC_VERTEX_FLAG_VALID) == 0u) {
+        if (!cynrcEmitsTrainSample(v, globalFactorize)) {
             continue;
         }
-
         bool factorize = globalFactorize && ((v.flags & CYNRC_VERTEX_FLAG_SKIP_DEMOD) == 0u);
-        if (factorize) {
-            float3 rf = cynrcComputeReflectanceFactor(v.diffuseAlbedo, v.specularAlbedo);
-            if (max(rf.x, max(rf.y, rf.z)) < 1e-4) {
-                continue;
-            }
-        }
 
         float3 targetScattered = indirectOnly ? indirect : totalScattered;
         float3 demodTarget = cynrcDemodulateRadiance(
             targetScattered, v.diffuseAlbedo, v.specularAlbedo, pc.space.demodEpsilon, factorize);
         float3 cleanTarget = cynrcSanitizeAndClamp(demodTarget, pc.space.maxTrainRadiance);
 
-        uint outIdx = 0u;
-        InterlockedAdd(gTrainSampleCount[0], 1u, outIdx);
+        uint outIdx = outBase + emitted;
+        ++emitted;
         if (outIdx < pc.maxTrainSamples) {
             cynrcWritePackedInput(
                 v.position, v.viewDir, v.normal, v.roughness,

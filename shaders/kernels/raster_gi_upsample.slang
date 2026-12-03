@@ -26,6 +26,18 @@ ConstantBuffer<RasterGiUpsamplePC> pc;
 [[vk::binding(2, 0)]] StructuredBuffer<float4>   gSpecular;     // xyz = ks,     w = unused
 [[vk::binding(3, 0)]] StructuredBuffer<float>    gLowDemodPred; // lowWidth * lowHeight * 3
 [[vk::binding(4, 0)]] RWStructuredBuffer<float4> gIndirectOut;  // fullWidth * fullHeight
+[[vk::binding(5, 0)]] StructuredBuffer<uint>     gLowSlot;      // low-res pixel -> prediction row (or invalid)
+
+// Sanitized demodulated prediction of a low-res pixel; 0 for a pixel the query pass skipped.
+float3 lowPrediction(uint lowIdx) {
+    uint slot = gLowSlot[lowIdx];
+    if (slot == CYNRC_INVALID_INDEX) {
+        return float3(0.0, 0.0, 0.0);
+    }
+    uint pBase = slot * CYNRC_OUTPUT_DIM;
+    float3 rawPred = float3(gLowDemodPred[pBase + 0u], gLowDemodPred[pBase + 1u], gLowDemodPred[pBase + 2u]);
+    return cynrcSanitizeAndClamp(rawPred, pc.space.maxTrainRadiance);
+}
 
 [shader("compute")]
 [numthreads(8, 8, 1)]
@@ -51,16 +63,10 @@ public void mainRasterGiUpsample(uint3 dtid : SV_DispatchThreadID) {
     float3 demodGi = float3(0.0, 0.0, 0.0);
 
     if (pc.resDivisor <= 1u) {
-        uint pBase = fullIdx * CYNRC_OUTPUT_DIM;
-        float3 rawPred = float3(gLowDemodPred[pBase + 0u], gLowDemodPred[pBase + 1u], gLowDemodPred[pBase + 2u]);
-        demodGi = cynrcSanitizeAndClamp(rawPred, pc.space.maxTrainRadiance);
+        demodGi = lowPrediction(fullIdx);
     } else {
         // Edge-aware joint bilateral upsample in DEMODULATED space (preserves 100% sharp full-res albedo textures!)
         float2 lowCoord = (float2(dtid.x, dtid.y) + float2(0.5, 0.5)) / float(pc.resDivisor) - float2(0.5, 0.5);
-        int baseX = int(floor(lowCoord.x));
-        int baseY = int(floor(lowCoord.y));
-        float2 frac = lowCoord - float2(float(baseX), float(baseY));
-
         float3 accum = float3(0.0, 0.0, 0.0);
         float  wSum  = 0.0;
         float  invSigma = 1.0 / max(pc.bilateralDepthSigma, 1e-4);
@@ -100,10 +106,7 @@ public void mainRasterGiUpsample(uint3 dtid : SV_DispatchThreadID) {
                 float wNormal = pow(nDot, pc.bilateralNormalPow);
 
                 float w = wSpatial * wDepth * wNormal;
-                uint lowIdx = uint(ly) * pc.lowWidth + uint(lx);
-                uint pBase = lowIdx * CYNRC_OUTPUT_DIM;
-                float3 rawPred = float3(gLowDemodPred[pBase + 0u], gLowDemodPred[pBase + 1u], gLowDemodPred[pBase + 2u]);
-                float3 tapVal = cynrcSanitizeAndClamp(rawPred, pc.space.maxTrainRadiance);
+                float3 tapVal = lowPrediction(uint(ly) * pc.lowWidth + uint(lx));
 
                 accum += tapVal * w;
                 wSum += w;
@@ -116,13 +119,11 @@ public void mainRasterGiUpsample(uint3 dtid : SV_DispatchThreadID) {
             // Fallback to nearest valid low-res tap
             uint lx = uint(clamp(nearX, 0, int(pc.lowWidth) - 1));
             uint ly = uint(clamp(nearY, 0, int(pc.lowHeight) - 1));
-            uint pBase = (ly * pc.lowWidth + lx) * CYNRC_OUTPUT_DIM;
-            float3 rawPred = float3(gLowDemodPred[pBase + 0u], gLowDemodPred[pBase + 1u], gLowDemodPred[pBase + 2u]);
-            demodGi = cynrcSanitizeAndClamp(rawPred, pc.space.maxTrainRadiance);
+            demodGi = lowPrediction(ly * pc.lowWidth + lx);
         }
     }
 
     // Remodulate by full-resolution surface reflectance
-    float3 finalGi = cynrcRemodulateRadiance(demodGi, kd, ks, factorize);
+    float3 finalGi = cynrcRemodulateRadiance(demodGi, kd, ks, pc.space.demodEpsilon, factorize);
     gIndirectOut[fullIdx] = float4(finalGi, 1.0);
 }

@@ -3,10 +3,13 @@
 
 #include "cynrc/core/cornell_scene.hpp"
 
+#include "cynnl/core/thread_pool.hpp"
+
 #include <algorithm>
 #include <cmath>
 #include <fstream>
 #include <limits>
+#include <vector>
 
 namespace cynrc {
 
@@ -46,8 +49,14 @@ inline Vec3 sampleCosineHemisphere(Vec3 n, float u1, float u2, float& outPdf) no
     return dir;
 }
 
-// Simple glossy reflection lobe (Phong-like power cosine around mirror reflection)
-// combined with Lambertian diffuse via probabilistic lobe selection.
+inline float maxComponent(Vec3 v) noexcept {
+    return std::max({v.x, v.y, v.z});
+}
+
+// Lambertian diffuse + energy-normalized modified Phong lobe ks * (n + 2) / (2 pi) * cos^n(alpha),
+// alpha measured from the mirror direction (the same BRDF as evalDirectLightNee), sampled by
+// probabilistic lobe selection. outWeight = f * cos(theta_i) / pdf, exact for the selected lobe; it is
+// 0 when the Phong sample falls below the surface (the BRDF is 0 there): the caller ends the path.
 inline Vec3 sampleBrdf(const CornellHit& hit,
                        Vec3 wo,
                        Rng& rng,
@@ -75,18 +84,15 @@ inline Vec3 sampleBrdf(const CornellHit& hit,
 
         Vec3 t, b;
         buildOrthonormalBasis(refl, t, b);
-        Vec3 wi = normalize(t * (sinAlpha * std::cos(phi)) + b * (sinAlpha * std::sin(phi)) + refl * cosAlpha);
-        if (dot(wi, hit.normal) <= 0.0f) {
-            // Fallback to diffuse hemisphere if glossy lobe dips below surface
-            float diffPdf = 0.0f;
-            wi = sampleCosineHemisphere(hit.normal, u1, u2, diffPdf);
-            outPdf = diffPdf;
-            outWeight = hit.diffuseAlbedo;
-            return wi;
-        }
+        const Vec3 wi = normalize(t * (sinAlpha * std::cos(phi)) + b * (sinAlpha * std::sin(phi)) + refl * cosAlpha);
         const float lobePdf = ((shininess + 1.0f) / (2.0f * kPi)) * std::pow(cosAlpha, shininess);
         outPdf = std::max(specProb * lobePdf, 1e-5f);
-        outWeight = hit.specularAlbedo * (1.0f / specProb);
+        const float cosIn = dot(wi, hit.normal);
+        if (cosIn <= 0.0f) {
+            outWeight = Vec3(0.0f); // below the surface: no energy, the path ends
+            return wi;
+        }
+        outWeight = hit.specularAlbedo * (((shininess + 2.0f) / (shininess + 1.0f)) * cosIn / specProb);
         return wi;
     }
 
@@ -132,16 +138,16 @@ inline Vec3 evalDirectLightNee(const CornellHit& hit,
     const float area = 4.0f * L.halfSizeX * L.halfSizeZ;
     const float geom = (cosSurf * cosLight * area) / distSq;
 
-    // Diffuse + simple normalized Blinn-Phong specular BRDF
+    // Diffuse + energy-normalized modified Phong (the BRDF sampleBrdf samples)
     Vec3 brdf = hit.diffuseAlbedo * kInvPi;
     const float ksLum = luminance(hit.specularAlbedo);
     if (ksLum > 1e-5f) {
-        const Vec3 h = normalize(wi + wo);
-        const float ndoth = std::max(0.0f, dot(hit.normal, h));
+        const Vec3 refl = normalize(2.0f * dot(hit.normal, wo) * hit.normal - wo);
+        const float cosAlpha = std::max(0.0f, dot(refl, wi));
         const float rough = std::clamp(hit.roughness, 0.04f, 1.0f);
         const float shininess = std::max(1.0f, 2.0f / (rough * rough * rough * rough) - 2.0f);
         const float specNorm = (shininess + 2.0f) / (2.0f * kPi);
-        brdf += hit.specularAlbedo * (specNorm * std::pow(ndoth, shininess));
+        brdf += hit.specularAlbedo * (specNorm * std::pow(cosAlpha, shininess));
     }
 
     return brdf * L.emission * geom;
@@ -455,6 +461,9 @@ std::vector<Vec3> renderCornellReferenceCpu(const CornellSceneParams& scene,
                     Vec3 brdfW{};
                     float pdf = 1.0f;
                     const Vec3 wi = sampleBrdf(hit, wo, rng, brdfW, pdf);
+                    if (maxComponent(brdfW) <= 0.0f) {
+                        break;
+                    }
                     throughput *= brdfW;
 
                     // Russian roulette after bounce 2
@@ -496,152 +505,199 @@ CornellNrcFrameResult renderCornellNrcFrameCpu(const CornellSceneParams& scene,
     const float termC = session.config().spreadTerminationC;
     const float trainC = session.config().trainSpreadTerminationC;
 
-    std::vector<NrcQuery> queries;
-    queries.reserve(static_cast<size_t>(totalPixels) * spp);
-    std::vector<NrcTrainRecord> trainRecords;
-    std::vector<NrcTrainVertex> trainVertices;
-    trainRecords.reserve((totalPixels / stride + 1u) * spp);
-    trainVertices.reserve((totalPixels / stride + 1u) * spp * (maxSuffix + 1u));
+    // Pixels are traced in parallel, each static chunk into its own lists; the lists are then joined
+    // in chunk (= pixel) order, so queries and training data match a sequential trace exactly.
+    struct ChunkOut {
+        std::vector<NrcQuery> queries;
+        std::vector<NrcTrainRecord> trainRecords;
+        std::vector<NrcTrainVertex> trainVertices;
+    };
+    constexpr uint32_t kPixelGrain = 64u;
+    const uint32_t chunkCount = std::max(1u, cynnl::parallelWorkerCount(totalPixels, kPixelGrain));
+    std::vector<ChunkOut> chunks(chunkCount);
 
-    for (uint32_t idx = 0u; idx < totalPixels; ++idx) {
-        const uint32_t px = idx % cfg.width;
-        const uint32_t py = idx / cfg.width;
-        const bool isTrainPixel = runTraining && (((idx + frameOffset) % stride) == 0u);
+    cynnl::parallelForWorkers(totalPixels, chunkCount, [&](uint32_t begin, uint32_t end, uint32_t chunkIdx) {
+        ChunkOut& out = chunks[chunkIdx];
+        auto& queries = out.queries;
+        auto& trainRecords = out.trainRecords;
+        auto& trainVertices = out.trainVertices;
+        queries.reserve(static_cast<size_t>(end - begin) * spp);
 
-        for (uint32_t s = 0u; s < spp; ++s) {
-            Rng rng(hashPixelSeed(px, py, cfg.frameSeed, s));
-            Vec3 ro{}, rd{};
-            generateCornellCameraRay(px, py, cfg.width, cfg.height,
-                                     rng.nextUniform01(), rng.nextUniform01(), ro, rd);
+        for (uint32_t idx = begin; idx < end; ++idx) {
+            const uint32_t px = idx % cfg.width;
+            const uint32_t py = idx / cfg.width;
+            const bool isTrainPixel = runTraining && (((idx + frameOffset) % stride) == 0u);
 
-            Vec3 throughput{invSpp, invSpp, invSpp};
-            float primarySpreadA0 = 0.0f;
-            float spreadSqrt = 0.0f;
-            bool renderTerminated = false;
+            for (uint32_t s = 0u; s < spp; ++s) {
+                Rng rng(hashPixelSeed(px, py, cfg.frameSeed, s));
+                Vec3 ro{}, rd{};
+                generateCornellCameraRay(px, py, cfg.width, cfg.height,
+                                         rng.nextUniform01(), rng.nextUniform01(), ro, rd);
 
-            // Training suffix storage for this ray
-            const uint32_t recVtxOffset = static_cast<uint32_t>(trainVertices.size());
-            uint32_t suffixCount = 0u;
-            uint32_t terminalVertexIdx = kInvalidIndex;
-            bool hasBootstrap = false;
-            bool inTrainingSuffix = false;
-            float trainSpreadSqrt = 0.0f;
+                Vec3 throughput{invSpp, invSpp, invSpp};
+                float primarySpreadA0 = 0.0f;
+                float spreadSqrt = 0.0f;
+                bool renderTerminated = false;
 
-            const uint32_t maxTotalBounces = isTrainPixel ? (cfg.maxRenderBounces + maxSuffix + 1u) : (cfg.maxRenderBounces + 1u);
-            CornellHit hit = intersectCornellBox(ro, rd, scene);
+                // Training suffix storage for this ray
+                const uint32_t recVtxOffset = static_cast<uint32_t>(trainVertices.size());
+                uint32_t suffixCount = 0u;
+                uint32_t terminalVertexIdx = kInvalidIndex;
+                bool hasBootstrap = false;
+                bool inTrainingSuffix = false;
+                bool trainingDone = false; // terminal vertex recorded: the suffix is complete
+                float trainSpreadSqrt = 0.0f;
 
-            for (uint32_t bounce = 0u; bounce < maxTotalBounces; ++bounce) {
-                if (!hit.hit) {
-                    break;
-                }
-                if (hit.isEmitter) {
-                    if (bounce == 0u && !renderTerminated) {
-                        res.image[idx] += throughput * hit.emission;
-                    }
-                    break;
-                }
+                const uint32_t maxTotalBounces = isTrainPixel ? (cfg.maxRenderBounces + maxSuffix + 1u) : (cfg.maxRenderBounces + 1u);
+                CornellHit hit = intersectCornellBox(ro, rd, scene);
 
-                const Vec3 wo = -rd;
-                const float absCos = std::fabs(dot(hit.normal, wo));
-
-                if (bounce == 0u) {
-                    primarySpreadA0 = computePrimarySpread(hit.t, absCos);
-                }
-
-                // Check whether render path should terminate into the NRC cache at this vertex (bounce >= 1)
-                const bool shouldQueryHere =
-                    !renderTerminated &&
-                    (bounce >= 1u) &&
-                    (cfg.forceQueryAtFirstBounce ||
-                     shouldTerminatePath(spreadSqrt, primarySpreadA0, termC) ||
-                     bounce >= cfg.maxRenderBounces);
-
-                if (shouldQueryHere) {
-                    NrcQuery q{};
-                    hit.position.storeTo(q.position);
-                    q.roughness = hit.roughness;
-                    wo.storeTo(q.viewDir);
-                    q.pixelIndex = idx;
-                    hit.normal.storeTo(q.normal);
-                    q.flags = kNrcQueryFlagValid;
-                    hit.diffuseAlbedo.storeTo(q.diffuseAlbedo);
-                    hit.specularAlbedo.storeTo(q.specularAlbedo);
-                    throughput.storeTo(q.throughput);
-                    queries.push_back(q);
-                    renderTerminated = true;
-
-                    if (!isTrainPixel) {
+                for (uint32_t bounce = 0u; bounce < maxTotalBounces; ++bounce) {
+                    if (!hit.hit) {
                         break;
                     }
-                    if (!inTrainingSuffix) {
+                    if (hit.isEmitter) {
+                        if (bounce == 0u && !renderTerminated) {
+                            res.image[idx] += throughput * hit.emission;
+                        }
+                        break;
+                    }
+
+                    const Vec3 wo = -rd;
+                    const float absCos = std::fabs(dot(hit.normal, wo));
+
+                    if (bounce == 0u) {
+                        primarySpreadA0 = computePrimarySpread(hit.t, absCos);
+                    }
+
+                    // Check whether render path should terminate into the NRC cache at this vertex (bounce >= 1)
+                    const bool shouldQueryHere =
+                        !renderTerminated &&
+                        (bounce >= 1u) &&
+                        (cfg.forceQueryAtFirstBounce ||
+                         shouldTerminatePath(spreadSqrt, primarySpreadA0, termC) ||
+                         bounce >= cfg.maxRenderBounces);
+
+                    if (shouldQueryHere) {
+                        NrcQuery q{};
+                        hit.position.storeTo(q.position);
+                        q.roughness = hit.roughness;
+                        wo.storeTo(q.viewDir);
+                        q.pixelIndex = idx;
+                        hit.normal.storeTo(q.normal);
+                        q.flags = kNrcQueryFlagValid;
+                        hit.diffuseAlbedo.storeTo(q.diffuseAlbedo);
+                        hit.specularAlbedo.storeTo(q.specularAlbedo);
+                        throughput.storeTo(q.throughput);
+                        queries.push_back(q);
+                        renderTerminated = true;
+
+                        if (!isTrainPixel || trainingDone) {
+                            break;
+                        }
+                        if (!inTrainingSuffix) {
+                            inTrainingSuffix = true;
+                            trainSpreadSqrt = 0.0f;
+                        }
+                    }
+
+                    const Vec3 direct = evalDirectLightNee(hit, wo, scene, rng);
+                    if (!renderTerminated) {
+                        res.image[idx] += throughput * direct;
+                    }
+
+                    if (isTrainPixel && !inTrainingSuffix && !trainingDone && bounce == 0u) {
                         inTrainingSuffix = true;
                         trainSpreadSqrt = 0.0f;
                     }
-                }
 
-                const Vec3 direct = evalDirectLightNee(hit, wo, scene, rng);
-                if (!renderTerminated) {
-                    res.image[idx] += throughput * direct;
-                }
+                    // Sample next bounce direction
+                    Vec3 brdfW{};
+                    float pdf = 1.0f;
+                    const Vec3 wi = sampleBrdf(hit, wo, rng, brdfW, pdf);
 
-                if (isTrainPixel && !inTrainingSuffix && bounce == 0u) {
-                    inTrainingSuffix = true;
-                    trainSpreadSqrt = 0.0f;
-                }
+                    if (inTrainingSuffix) {
+                        const bool suffixFull = (suffixCount >= maxSuffix) ||
+                                                (suffixCount >= 2u && shouldTerminatePath(trainSpreadSqrt, primarySpreadA0, trainC));
+                        if (suffixFull) {
+                            // Terminal bootstrap vertex, right after the last suffix vertex: queried from the
+                            // EMA cache during ResolveTrainingTargets. Its direct lighting is added there in
+                            // indirect-only mode. The render path goes on if it has not queried the cache yet.
+                            NrcTrainVertex tv = makeTrainVertex(hit, wo, direct, Vec3(0.0f));
+                            tv.flags |= kNrcVertexFlagTerminal;
+                            terminalVertexIdx = static_cast<uint32_t>(trainVertices.size());
+                            trainVertices.push_back(tv);
+                            hasBootstrap = true;
+                            inTrainingSuffix = false;
+                            trainingDone = true;
+                            if (renderTerminated) {
+                                break;
+                            }
+                        } else {
+                            trainVertices.push_back(makeTrainVertex(hit, wo, direct, brdfW));
+                            ++suffixCount;
+                        }
+                    }
 
-                // Sample next bounce direction
-                Vec3 brdfW{};
-                float pdf = 1.0f;
-                const Vec3 wi = sampleBrdf(hit, wo, rng, brdfW, pdf);
+                    if (!renderTerminated) {
+                        throughput *= brdfW;
+                    }
+                    if (maxComponent(brdfW) <= 0.0f) {
+                        break; // sampled direction carries no energy (Phong lobe below the surface)
+                    }
 
-                if (inTrainingSuffix) {
-                    const bool suffixFull = (suffixCount >= maxSuffix) ||
-                                            (suffixCount >= 2u && shouldTerminatePath(trainSpreadSqrt, primarySpreadA0, trainC));
-                    if (suffixFull && renderTerminated) {
-                        // Terminal bootstrap vertex: queried from EMA cache during ResolveTrainingTargets
-                        NrcTrainVertex tv = makeTrainVertex(hit, wo, Vec3(0.0f), Vec3(0.0f));
-                        tv.flags |= kNrcVertexFlagTerminal;
-                        terminalVertexIdx = static_cast<uint32_t>(trainVertices.size());
-                        trainVertices.push_back(tv);
-                        hasBootstrap = true;
+                    // Advance ray once and reuse nextHit on next iteration
+                    const Vec3 nextOrig = hit.position + hit.normal * 1e-3f;
+                    const CornellHit nextHit = intersectCornellBox(nextOrig, wi, scene);
+                    if (!nextHit.hit) {
                         break;
                     }
-
-                    if (suffixCount < maxSuffix) {
-                        trainVertices.push_back(makeTrainVertex(hit, wo, direct, brdfW));
-                        ++suffixCount;
+                    const float nextCos = std::fabs(dot(nextHit.normal, -wi));
+                    if (!renderTerminated) {
+                        spreadSqrt = updatePathSpread(spreadSqrt, nextHit.t, pdf, nextCos);
                     }
+                    if (inTrainingSuffix) {
+                        trainSpreadSqrt = updatePathSpread(trainSpreadSqrt, nextHit.t, pdf, nextCos);
+                    }
+
+                    ro = nextOrig;
+                    rd = wi;
+                    hit = nextHit;
                 }
 
-                if (!renderTerminated) {
-                    throughput *= brdfW;
+                if (suffixCount > 0u) {
+                    NrcTrainRecord rec{};
+                    rec.vertexOffset = recVtxOffset;
+                    rec.vertexCount = suffixCount;
+                    rec.terminalVertex = hasBootstrap ? terminalVertexIdx : kInvalidIndex;
+                    rec.flags = hasBootstrap ? kNrcRecordFlagHasBootstrap : 0u;
+                    trainRecords.push_back(rec);
                 }
-
-                // Advance ray once and reuse nextHit on next iteration
-                const Vec3 nextOrig = hit.position + hit.normal * 1e-3f;
-                const CornellHit nextHit = intersectCornellBox(nextOrig, wi, scene);
-                if (!nextHit.hit) {
-                    break;
-                }
-                const float nextCos = std::fabs(dot(nextHit.normal, -wi));
-                if (!renderTerminated) {
-                    spreadSqrt = updatePathSpread(spreadSqrt, nextHit.t, pdf, nextCos);
-                }
-                if (inTrainingSuffix) {
-                    trainSpreadSqrt = updatePathSpread(trainSpreadSqrt, nextHit.t, pdf, nextCos);
-                }
-
-                ro = nextOrig;
-                rd = wi;
-                hit = nextHit;
             }
+        }
+    });
 
-            if (suffixCount > 0u) {
-                NrcTrainRecord rec{};
-                rec.vertexOffset = recVtxOffset;
-                rec.vertexCount = suffixCount;
-                rec.terminalVertex = hasBootstrap ? terminalVertexIdx : kInvalidIndex;
-                rec.flags = hasBootstrap ? kNrcRecordFlagHasBootstrap : 0u;
+    std::vector<NrcQuery> queries;
+    std::vector<NrcTrainRecord> trainRecords;
+    std::vector<NrcTrainVertex> trainVertices;
+    {
+        size_t nq = 0u, nr = 0u, nv = 0u;
+        for (const auto& c : chunks) {
+            nq += c.queries.size();
+            nr += c.trainRecords.size();
+            nv += c.trainVertices.size();
+        }
+        queries.reserve(nq);
+        trainRecords.reserve(nr);
+        trainVertices.reserve(nv);
+        for (const auto& c : chunks) {
+            const auto vBase = static_cast<uint32_t>(trainVertices.size());
+            queries.insert(queries.end(), c.queries.begin(), c.queries.end());
+            trainVertices.insert(trainVertices.end(), c.trainVertices.begin(), c.trainVertices.end());
+            for (NrcTrainRecord rec : c.trainRecords) {
+                rec.vertexOffset += vBase;
+                if (rec.terminalVertex != kInvalidIndex) {
+                    rec.terminalVertex += vBase;
+                }
                 trainRecords.push_back(rec);
             }
         }
@@ -657,6 +713,10 @@ CornellNrcFrameResult renderCornellNrcFrameCpu(const CornellSceneParams& scene,
     // Online self-training step on collected suffixes
     if (runTraining && !trainRecords.empty()) {
         res.trainStats = session.resolveAndTrain(trainRecords, trainVertices);
+    }
+    if (cfg.keepTrainingData) {
+        res.trainRecords = std::move(trainRecords);
+        res.trainVertices = std::move(trainVertices);
     }
 
     return res;

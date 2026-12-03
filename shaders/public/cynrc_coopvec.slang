@@ -49,5 +49,5 @@ public float3 cynrcEvalInlineCoopVec(
 
     float3 pred = cynrcSanitizeAndClamp(float3(outVec[0], outVec[1], outVec[2]), space.maxTrainRadiance);
     bool factorize = (space.radiometryFlags & CYNRC_SPACE_FLAG_FACTORIZE) != 0u;
-    return cynrcRemodulateRadiance(pred, diffuseAlbedo, specularAlbedo, factorize);
+    return cynrcRemodulateRadiance(pred, diffuseAlbedo, specularAlbedo, space.demodEpsilon, factorize);
 }

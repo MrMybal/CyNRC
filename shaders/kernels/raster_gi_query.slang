@@ -23,14 +23,17 @@ ConstantBuffer<RasterGiQueryPC> pc;
 [[vk::binding(1, 0)]] StructuredBuffer<float4>  gNormalValid; // xyz = normal,   w = valid (>0)
 [[vk::binding(2, 0)]] StructuredBuffer<float4>  gDiffuseDepth;// xyz = kd,       w = linearDepth
 [[vk::binding(3, 0)]] StructuredBuffer<float4>  gSpecular;    // xyz = ks,       w = unused
-[[vk::binding(4, 0)]] RWStructuredBuffer<float> gPackedInputs;
+[[vk::binding(4, 0)]] RWStructuredBuffer<float> gPackedInputs; // compacted: one row per valid low-res pixel
+[[vk::binding(5, 0)]] RWStructuredBuffer<uint>  gLowSlot;      // low-res pixel -> row (CYNRC_INVALID_INDEX if invalid)
+[[vk::binding(6, 0)]] RWStructuredBuffer<uint>  gCompactCount; // [0] = rows written (reset to 0 by the host)
+
+groupshared uint gsValidCount;
+groupshared uint gsGroupBase;
 
 [shader("compute")]
 [numthreads(8, 8, 1)]
-public void mainRasterGiQuery(uint3 dtid : SV_DispatchThreadID) {
-    if (dtid.x >= pc.lowWidth || dtid.y >= pc.lowHeight) {
-        return;
-    }
+public void mainRasterGiQuery(uint3 dtid : SV_DispatchThreadID, uint groupIdx : SV_GroupIndex) {
+    bool inside = dtid.x < pc.lowWidth && dtid.y < pc.lowHeight;
 
     // Center-aligned sample in the divisor x divisor full-res footprint
     uint halfOff = pc.resDivisor >> 1u;
@@ -39,15 +42,38 @@ public void mainRasterGiQuery(uint3 dtid : SV_DispatchThreadID) {
     uint fullIdx = fy * pc.fullWidth + fx;
     uint lowIdx  = dtid.y * pc.lowWidth + dtid.x;
 
-    float4 nVal = gNormalValid[fullIdx];
-    if (nVal.w <= 0.0) {
-        uint base = lowIdx * CYNRC_INPUT_DIM;
-        [unroll]
-        for (uint i = 0u; i < CYNRC_INPUT_DIM; ++i) {
-            gPackedInputs[base + i] = 0.0;
+    bool valid = inside && gNormalValid[fullIdx].w > 0.0; // fx / fy are clamped: the read is in range
+
+    // Compaction: only valid pixels reach the network. Slots are counted in shared memory and the
+    // workgroup reserves its range with a single global atomic (no subgroup extension needed).
+    if (groupIdx == 0u) {
+        gsValidCount = 0u;
+    }
+    GroupMemoryBarrierWithGroupSync();
+    uint localSlot = 0u;
+    if (valid) {
+        InterlockedAdd(gsValidCount, 1u, localSlot);
+    }
+    GroupMemoryBarrierWithGroupSync();
+    if (groupIdx == 0u) {
+        uint base = 0u;
+        if (gsValidCount > 0u) {
+            InterlockedAdd(gCompactCount[0], gsValidCount, base);
         }
+        gsGroupBase = base;
+    }
+    GroupMemoryBarrierWithGroupSync();
+    uint slot = gsGroupBase + localSlot;
+
+    if (!inside) {
         return;
     }
+    gLowSlot[lowIdx] = valid ? slot : CYNRC_INVALID_INDEX;
+    if (!valid) {
+        return;
+    }
+
+    float4 nVal = gNormalValid[fullIdx];
 
     float4 posR = gPosRough[fullIdx];
     float4 kdD  = gDiffuseDepth[fullIdx];
@@ -56,5 +82,5 @@ public void mainRasterGiQuery(uint3 dtid : SV_DispatchThreadID) {
 
     cynrcWritePackedInput(
         posR.xyz, wo, nVal.xyz, posR.w, kdD.xyz, ksP.xyz,
-        pc.space, gPackedInputs, lowIdx);
+        pc.space, gPackedInputs, slot);
 }

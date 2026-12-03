@@ -200,6 +200,10 @@ Status VkCornellRenderer::recordPathTraceNrc(VkCommandBuffer cmd,
                                              bool runTraining,
                                              bool forceFirstBounce,
                                              bool resetAccum) {
+    if (session.config().maxSuffixBounces > kCornellGpuMaxSuffixBounces) {
+        return Status::error(StatusCode::InvalidArgument,
+                             "VkCornellRenderer: maxSuffixBounces exceeds kCornellGpuMaxSuffixBounces");
+    }
     const std::array<cynnl::vk::BufferSlice, 7> bufs = {
         impl_->hdrFb.slice(),
         session.queryBuffer(),

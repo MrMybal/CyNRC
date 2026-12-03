@@ -6,6 +6,7 @@
 #include "cynrc/vk/cornell_renderer.hpp"
 #include "vk_test_harness.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <iomanip>
 #include <iostream>
@@ -275,4 +276,70 @@ TEST_CASE("Cornell Box GPU Mode 3 Raster GI: Full-res & Quarter-res + Bilateral 
     CHECK(quarterM.mse < zeroBaselineM.mse * 0.15);
     CHECK(fullM.psnrDb > 28.0);
     CHECK(quarterM.psnrDb > 26.0);
+}
+
+TEST_CASE("Cornell Box GPU training chains: contiguous suffixes, lit terminals, suffix limit") {
+    // Regression: when the suffix filled up before the render path queried the cache, the terminal
+    // vertex was recorded bounces later, detached from the chain (pc.maxRenderBounces is 2 in the
+    // renderer, so a 1-vertex suffix with spread termination disabled exercises it).
+    auto& h = VkTestHarness::shared();
+    REQUIRE_MESSAGE(h.ok(), h.initError());
+
+    constexpr uint32_t kW = 64u;
+    constexpr uint32_t kH = 64u;
+    auto ren = VkCornellRenderer::create(h.ctx(), kW, kH).value();
+    CornellSceneParams scene{};
+
+    NrcConfig cfg = NrcConfig::makePreset(NrcPreset::Lite, {-1.05f, -1.05f, -1.05f}, {1.05f, 1.05f, 1.05f});
+    cfg.cacheIndirectOnly = true;
+    cfg.maxSuffixBounces = 1u;
+    cfg.spreadTerminationC = 1.0e6f;
+
+    VkNrcCreateInfo vci{};
+    vci.config = cfg;
+    vci.maxQueries = kW * kH;
+    vci.maxTrainRecords = 4096u;
+    vci.maxTrainVertices = 16384u;
+    vci.maxRasterWidth = kW;
+    vci.maxRasterHeight = kH;
+    auto sess = VkNrcSession::create(h.ctx(), vci).value();
+
+    auto st = h.recordAndSubmit([&](VkCommandBuffer cmd) {
+        sess.recordBeginFrame(cmd);
+        return ren.recordPathTraceNrc(cmd, scene, sess, 1u, 1u, /*trainPixelStride=*/3u,
+                                      /*runTraining=*/true, /*forceFirstBounce=*/false, /*resetAccum=*/true);
+    });
+    REQUIRE_MESSAGE(st.ok(), st.message);
+
+    const uint32_t recCount = h.readFromDeviceBuffer<uint32_t>(sess.trainRecordCountBuffer(), 1u).at(0);
+    const uint32_t vtxCount = h.readFromDeviceBuffer<uint32_t>(sess.trainVertexCountBuffer(), 1u).at(0);
+    REQUIRE(recCount > 100u);
+    const auto records = h.readFromDeviceBuffer<NrcTrainRecord>(sess.trainRecordBuffer(), recCount);
+    const auto vertices = h.readFromDeviceBuffer<NrcTrainVertex>(sess.trainVertexBuffer(), vtxCount);
+
+    uint32_t links = 0u, contiguous = 0u, terminals = 0u, lit = 0u;
+    for (const auto& r : records) {
+        if (r.terminalVertex == kInvalidIndex) continue;
+        const auto& last = vertices[r.vertexOffset + r.vertexCount - 1u];
+        const auto& tv = vertices[r.terminalVertex];
+        ++links;
+        if (dot(normalize(Vec3(last.position) - Vec3(tv.position)), Vec3(tv.viewDir)) > 0.98f) ++contiguous;
+        ++terminals;
+        if (std::max({tv.directRadiance[0], tv.directRadiance[1], tv.directRadiance[2]}) > 0.0f) ++lit;
+    }
+    INFO("links=" << links << " contiguous=" << contiguous << " lit=" << lit);
+    REQUIRE(terminals > 100u);
+    CHECK(static_cast<double>(contiguous) >= 0.99 * static_cast<double>(links));
+    CHECK(static_cast<double>(lit) >= 0.2 * static_cast<double>(terminals));
+
+    // A suffix longer than the GPU tracer stores is refused instead of being silently shortened.
+    NrcConfig longCfg = cfg;
+    longCfg.maxSuffixBounces = kCornellGpuMaxSuffixBounces + 1u;
+    VkNrcCreateInfo longVci = vci;
+    longVci.config = longCfg;
+    auto longSess = VkNrcSession::create(h.ctx(), longVci).value();
+    auto refused = h.recordAndSubmit([&](VkCommandBuffer cmd) {
+        return ren.recordPathTraceNrc(cmd, scene, longSess, 1u);
+    });
+    CHECK_FALSE(refused.ok());
 }

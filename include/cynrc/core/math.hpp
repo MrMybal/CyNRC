@@ -42,9 +42,12 @@ namespace cynrc {
                                       float demodEpsilon,
                                       bool enableFactorization) noexcept;
 
+// Exact inverse of demodulateRadiance: multiplies by (r + demodEpsilon) per channel, and by 0 where
+// the reflectance factor r is 0 (a surface that scatters nothing in that channel).
 [[nodiscard]] Vec3 remodulateRadiance(Vec3 cachedRadiance,
                                       Vec3 diffuseAlbedo,
                                       Vec3 specularAlbedo,
+                                      float demodEpsilon,
                                       bool enableFactorization) noexcept;
 
 [[nodiscard]] Vec3 sanitizeAndClampRadiance(Vec3 radiance, float maxRadiance) noexcept;

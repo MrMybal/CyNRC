@@ -196,6 +196,8 @@ struct VkNrcSession::Impl {
     // Mode 3 Raster GI buffers
     cynnl::vk::GpuBuffer rasterInBuf;
     cynnl::vk::GpuBuffer rasterPredBuf;
+    cynnl::vk::GpuBuffer rasterSlotBuf;  // low-res pixel -> compacted row (raster GI)
+    cynnl::vk::GpuBuffer rasterCountBuf; // valid low-res pixels (raster GI)
 
     // Indirect dispatch commands: 4 slots x 16 bytes
     cynnl::vk::GpuBuffer indirectCmdBuf;
@@ -331,8 +333,8 @@ Result<VkNrcSession> VkNrcSession::create(const cynnl::vk::VkContext& ctx, const
     CYNRC_TRY(mk(impl->kCompositeQueries, shaders::getCompositeQueriesSpv(), "mainCompositeQueries", 4u, sizeof(CompositeQueriesPC)));
     CYNRC_TRY(mk(impl->kPrepareBootstrap, shaders::getPrepareBootstrapSpv(), "mainPrepareBootstrap", 8u, sizeof(PrepareBootstrapPC)));
     CYNRC_TRY(mk(impl->kResolveTraining, shaders::getResolveTrainingSpv(), "mainResolveTraining", 9u, sizeof(ResolveTrainingPC)));
-    CYNRC_TRY(mk(impl->kRasterGiQuery, shaders::getRasterGiQuerySpv(), "mainRasterGiQuery", 5u, sizeof(RasterGiQueryPC)));
-    CYNRC_TRY(mk(impl->kRasterGiUpsample, shaders::getRasterGiUpsampleSpv(), "mainRasterGiUpsample", 5u, sizeof(RasterGiUpsamplePC)));
+    CYNRC_TRY(mk(impl->kRasterGiQuery, shaders::getRasterGiQuerySpv(), "mainRasterGiQuery", 7u, sizeof(RasterGiQueryPC)));
+    CYNRC_TRY(mk(impl->kRasterGiUpsample, shaders::getRasterGiUpsampleSpv(), "mainRasterGiUpsample", 6u, sizeof(RasterGiUpsamplePC)));
     CYNRC_TRY(mk(impl->kInlineFp16, shaders::getInlineEvalFp16Spv(), "mainInlineEvalFp16", 8u, sizeof(InlineEvalPC)));
 
     // Mode 2: descriptors of the live CyNNL buffers (EMA and raw weights)
@@ -391,6 +393,8 @@ Result<VkNrcSession> VkNrcSession::create(const cynnl::vk::VkContext& ctx, const
     // Mode 3 Raster GI buffers
     CYNRC_TRY(allocDev(impl->rasterInBuf, maxRasterPx * inStride));
     CYNRC_TRY(allocDev(impl->rasterPredBuf, maxRasterPx * outStride));
+    CYNRC_TRY(allocDev(impl->rasterSlotBuf, static_cast<VkDeviceSize>(maxRasterPx) * sizeof(uint32_t)));
+    CYNRC_TRY(allocDev(impl->rasterCountBuf, 16u));
 
     // Indirect dispatch commands
     CYNRC_TRY(allocDev(impl->indirectCmdBuf, 64u, VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT));
@@ -657,10 +661,16 @@ Status VkNrcSession::recordRasterGi(VkCommandBuffer cmd,
     const uint32_t lowPixels = lowW * lowH;
     im.writeTs(profiler, cmd, tsBaseIdx + 0u);
 
-    // Pass A: RasterGiQuery (pack the G-buffer at Full/Half/Quarter resolution)
+    // Reset the compaction counter (after any earlier use of it in this command buffer).
+    im.ctx.barrierAllComputeTransfer(cmd);
+    im.ctx.table().vkCmdFillBuffer(cmd, im.rasterCountBuf.handle(), 0u, 16u, 0u);
+    im.ctx.barrierTransferToCompute(cmd);
+
+    // Pass A: RasterGiQuery (pack the valid G-buffer pixels at Full/Half/Quarter resolution, compacted)
     {
-        const std::array<BufferSlice, 5> bufs = {gbuf.gbufferPosRough, gbuf.gbufferNormalValid,
-                                                 gbuf.gbufferDiffuseDepth, gbuf.gbufferSpecular, im.rasterInBuf.slice()};
+        const std::array<BufferSlice, 7> bufs = {gbuf.gbufferPosRough, gbuf.gbufferNormalValid,
+                                                 gbuf.gbufferDiffuseDepth, gbuf.gbufferSpecular, im.rasterInBuf.slice(),
+                                                 im.rasterSlotBuf.slice(), im.rasterCountBuf.slice()};
         RasterGiQueryPC pc{};
         pc.space = im.space;
         gbuf.cameraPos.storeTo(pc.cameraPos);
@@ -674,18 +684,18 @@ Status VkNrcSession::recordRasterGi(VkCommandBuffer cmd,
     }
     im.writeTs(profiler, cmd, tsBaseIdx + 1u);
 
-    // Pass B: CyNNL fused batched inference (its entry barrier makes Pass A visible)
-    CYNRC_TRY(im.network.recordInfer(cmd,
-                                     im.rasterInBuf.slice(0u, static_cast<VkDeviceSize>(lowPixels) * kNrcInputDim * sizeof(float)),
-                                     im.rasterPredBuf.slice(0u, static_cast<VkDeviceSize>(lowPixels) * kNrcOutputDim * sizeof(float)),
-                                     lowPixels, useEma, 0u));
+    // Pass B: CyNNL fused inference on the valid pixels only (indirect count; its entry barrier makes
+    // Pass A visible). lowPixels <= maxRasterPixels <= maxInferBatchSize, so nothing is capped.
+    CYNRC_TRY(im.network.recordInferIndirect(cmd, im.rasterInBuf.slice(), im.rasterPredBuf.slice(),
+                                             im.rasterCountBuf.slice(), lowPixels, useEma, 0u));
     im.ctx.barrierComputeToCompute(cmd);
     im.writeTs(profiler, cmd, tsBaseIdx + 2u);
 
     // Pass C: RasterGiUpsample (full-res remodulation, or bilateral upsample + remodulation)
     {
-        const std::array<BufferSlice, 5> bufs = {gbuf.gbufferNormalValid, gbuf.gbufferDiffuseDepth,
-                                                 gbuf.gbufferSpecular, im.rasterPredBuf.slice(), indirectGiOut};
+        const std::array<BufferSlice, 6> bufs = {gbuf.gbufferNormalValid, gbuf.gbufferDiffuseDepth,
+                                                 gbuf.gbufferSpecular, im.rasterPredBuf.slice(), indirectGiOut,
+                                                 im.rasterSlotBuf.slice()};
         RasterGiUpsamplePC pc{};
         pc.space = im.space;
         pc.fullWidth = gbuf.width;

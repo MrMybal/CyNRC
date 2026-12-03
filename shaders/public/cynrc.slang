@@ -173,12 +173,16 @@ public float3 cynrcDemodulateRadiance(float3 scattered, float3 kd, float3 ks, fl
     return scattered / (r + float3(eps, eps, eps));
 }
 
-public float3 cynrcRemodulateRadiance(float3 cached, float3 kd, float3 ks, bool enableFactorize) {
+// Exact inverse of cynrcDemodulateRadiance: multiplies by (r + demodEpsilon), and by 0 where r == 0.
+public float3 cynrcRemodulateRadiance(float3 cached, float3 kd, float3 ks, float demodEpsilon, bool enableFactorize) {
     float3 pos = max(cached, float3(0.0, 0.0, 0.0));
     if (!enableFactorize) {
         return pos;
     }
-    return pos * cynrcComputeReflectanceFactor(kd, ks);
+    float3 r = cynrcComputeReflectanceFactor(kd, ks);
+    float eps = max(demodEpsilon, 1e-6);
+    float3 scale = select(r > float3(0.0, 0.0, 0.0), r + float3(eps, eps, eps), float3(0.0, 0.0, 0.0));
+    return pos * scale;
 }
 
 public float cynrcSanitizeScalar(float v, float maxVal) {
@@ -333,7 +337,7 @@ public float3 cynrcEvalInlineFp16(
 
     float3 pred = cynrcSanitizeAndClamp(float3(outVec[0], outVec[1], outVec[2]), space.maxTrainRadiance);
     bool factorize = (space.radiometryFlags & CYNRC_SPACE_FLAG_FACTORIZE) != 0u;
-    return cynrcRemodulateRadiance(pred, diffuseAlbedo, specularAlbedo, factorize);
+    return cynrcRemodulateRadiance(pred, diffuseAlbedo, specularAlbedo, space.demodEpsilon, factorize);
 }
 
 // Deterministic integer hash (seeds the RNG of the GPU Cornell path tracer)

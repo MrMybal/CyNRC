@@ -38,6 +38,13 @@ TEST_CASE("Presets: Ultra, Balanced, Lite validate and fit W64 CoopMat budget") 
     const auto liteNet = buildCynnlNetworkConfig(liteHg);
     CHECK(cynnl::computeEncodingOutputDim(liteNet.encoding) == 32u);
     CHECK(CpuNrcSession::create(liteHg).ok());
+
+    // Both spread constants are validated
+    NrcConfig badTrainC = NrcConfig::makePreset(NrcPreset::Lite);
+    badTrainC.trainSpreadTerminationC = -1.0f;
+    CHECK_FALSE(validateNrcConfig(badTrainC).ok());
+    badTrainC.trainSpreadTerminationC = std::numeric_limits<float>::quiet_NaN();
+    CHECK_FALSE(validateNrcConfig(badTrainC).ok());
 }
 
 TEST_CASE("Space Normalization: AABB linear, spherical contraction, and log contraction") {
@@ -152,17 +159,30 @@ TEST_CASE("Reflectance Factorization: Albedo Demodulation, Remodulation & Saniti
     CHECK(std::fabs(demodWhite.x - demodBlack.x) < 2e-3f);
 
     // Remodulation restores sharp high-contrast albedo
-    const Vec3 recWhite = remodulateRadiance(demodWhite, whiteKd, zeroKs, true);
-    const Vec3 recBlack = remodulateRadiance(demodBlack, blackKd, zeroKs, true);
+    const Vec3 recWhite = remodulateRadiance(demodWhite, whiteKd, zeroKs, 1e-4f, true);
+    const Vec3 recBlack = remodulateRadiance(demodBlack, blackKd, zeroKs, 1e-4f, true);
     CHECK(recWhite.x == doctest::Approx(scatWhite.x).epsilon(2e-3));
     CHECK(recBlack.x == doctest::Approx(scatBlack.x).epsilon(2e-3));
+
+    // Remodulation is the exact inverse of demodulation for any epsilon (regression: it multiplied by r
+    // instead of r + eps, darkening dark albedos by r / (r + eps), ~11% at r = 0.08 and eps = 1e-2).
+    for (float eps : {1e-2f, 5e-2f}) {
+        const Vec3 d = demodulateRadiance(scatBlack, blackKd, zeroKs, eps, true);
+        const Vec3 rec = remodulateRadiance(d, blackKd, zeroKs, eps, true);
+        CHECK(rec.x == doctest::Approx(scatBlack.x).epsilon(1e-5));
+        CHECK(rec.z == doctest::Approx(scatBlack.z).epsilon(1e-5));
+    }
+    // A channel without reflectance stays black.
+    const Vec3 noRed = remodulateRadiance({1.0f, 1.0f, 1.0f}, {0.0f, 0.5f, 0.5f}, zeroKs, 1e-2f, true);
+    CHECK(noRed.x == 0.0f);
+    CHECK(noRed.y == doctest::Approx(0.51f));
 
     // Disabled factorization is pass-through (with >= 0 clamp on remod)
     const Vec3 passthrough = demodulateRadiance(scatWhite, whiteKd, zeroKs, 1e-2f, false);
     CHECK(passthrough.x == doctest::Approx(scatWhite.x));
-    const Vec3 negClamp = remodulateRadiance({-0.5f, 0.3f, 1.0f}, whiteKd, zeroKs, true);
+    const Vec3 negClamp = remodulateRadiance({-0.5f, 0.3f, 1.0f}, whiteKd, zeroKs, 1e-2f, true);
     CHECK(negClamp.x == 0.0f);
-    CHECK(negClamp.y == doctest::Approx(0.3f * 0.85f));
+    CHECK(negClamp.y == doctest::Approx(0.3f * (0.85f + 1e-2f)));
 
     // NaN / Inf / firefly sanitization
     const float nanVal = std::numeric_limits<float>::quiet_NaN();

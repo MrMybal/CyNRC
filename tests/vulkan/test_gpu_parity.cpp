@@ -401,6 +401,11 @@ TEST_CASE("GPU Parity Mode 3: Raster GI (Full-res exact parity + Half/Quarter bi
     std::vector<uint8_t> gbufValid;
     std::vector<Vec3> gbufDirect;
     generateCornellGBufferCpu(scene, kW, kH, gbufSamples, gbufValid, gbufDirect);
+    // Invalid pixels (sky, masked out) skip the network: the compacted inference must still map every
+    // valid pixel to its own prediction.
+    for (uint32_t i = 0u; i < kPixels; i += 7u) {
+        gbufValid[i] = 0u;
+    }
 
     NrcConfig cfg = NrcConfig::makePreset(NrcPreset::Lite, {-1.05f, -1.05f, -1.05f}, {1.05f, 1.05f, 1.05f});
     cfg.liteUseHashGrid = true;
@@ -520,6 +525,15 @@ TEST_CASE("GPU Parity Mode 3: Raster GI (Full-res exact parity + Half/Quarter bi
     INFO("Mode 3 Raster GI Quarter+Bilateral vs Full: MSE=" << qMetrics.mse << " PSNR=" << qMetrics.psnrDb << " dB");
     CHECK(qMetrics.nanOrInfCount == 0u);
     CHECK(qMetrics.psnrDb > 24.0);
+
+    // A G-buffer larger than the session's raster capacity is refused (it used to overflow).
+    RasterGiInputs tooBig = giIn;
+    tooBig.width = kW * 2u;
+    tooBig.resolution = RasterGiResolution::Full;
+    auto refused = h.recordAndSubmit([&](VkCommandBuffer cmd) {
+        return vkSess.recordRasterGi(cmd, tooBig, bOutFull.slice(), /*useEma=*/true);
+    });
+    CHECK_FALSE(refused.ok());
 }
 
 TEST_CASE("GPU Online Training: recordTrain multi-step converges & resetCache resets cleanly") {

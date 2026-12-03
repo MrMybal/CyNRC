@@ -4,7 +4,7 @@ title: Performance and quality
 description: Reproduce GPU timings and compare cache output with the bundled reference renderer.
 section: Reference
 order: 21
-revision: 2
+revision: 3
 ---
 
 ## Measurement method {#method}
@@ -23,9 +23,9 @@ Total time includes query preparation, CyNNL inference and compositing.
 
 | Preset | 1080p total (ms) | 1440p total (ms) |
 | --- | ---: | ---: |
-| Ultra | 9.798 | 17.234 |
-| Balanced | 6.166 | 11.677 |
-| Lite | 2.813 | 5.337 |
+| Ultra | 4.676 | 8.446 |
+| Balanced | 3.752 | 6.831 |
+| Lite | 1.496 | 2.445 |
 
 ## Online training {#training}
 
@@ -43,16 +43,16 @@ Total time includes G-buffer packing, inference and reconstruction/remodulation.
 
 | Preset | Resolution | Full (ms) | Half (ms) | Quarter (ms) |
 | --- | --- | ---: | ---: | ---: |
-| Ultra | 1080p | 13.571 | 3.486 | 1.035 |
-| Ultra | 1440p | 24.660 | 6.606 | 1.754 |
-| Balanced | 1080p | 10.012 | 2.537 | 0.797 |
-| Balanced | 1440p | 18.449 | 4.502 | 1.320 |
-| Lite | 1080p | 4.223 | 1.179 | 0.439 |
-| Lite | 1440p | 7.508 | 2.101 | 0.728 |
+| Ultra | 1080p | 4.531 | 1.199 | 0.457 |
+| Ultra | 1440p | 7.696 | 2.043 | 0.757 |
+| Balanced | 1080p | 3.665 | 1.045 | 0.421 |
+| Balanced | 1440p | 6.282 | 1.946 | 0.669 |
+| Lite | 1080p | 1.457 | 0.551 | 0.297 |
+| Lite | 1440p | 2.532 | 0.920 | 0.477 |
 
 ## Cornell Box image quality {#quality}
 
-At 512 × 512 with Balanced and the bundled eight-bounce, 256-SPP reference, the example gives 19.994 dB PSNR for one bounce, 29.095 dB for PT + CyNRC at frame 30, and 30.339 dB at frame 40 after the dynamic-light change. The indirect-only raster output reaches 33.848 dB at Full and 34.133 dB at Quarter with bilateral reconstruction, compared with the indirect reference.
+At 512 × 512 with Balanced and the bundled eight-bounce, 256-SPP reference, the example gives 20.231 dB PSNR for one bounce, 29.532 dB for PT + CyNRC at frame 30, and 30.434 dB at frame 40 after the dynamic-light change. The indirect-only raster output reaches 34.667 dB at Full and 35.027 dB at Quarter with bilateral reconstruction, compared with the indirect reference.
 
 These values refer to the example scene and its sampling/training settings. Scene complexity, noise, training coverage, precision and backend affect quality. Use the [example command](doc:quickstart#render) and inspect the images, especially geometric edges and newly visible regions.
 

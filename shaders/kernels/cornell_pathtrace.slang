@@ -82,6 +82,7 @@ public void mainCornellReference(uint3 dtid : SV_DispatchThreadID) {
 
             float3 brdfW; float pdf;
             float3 wi = sampleBrdfGpu(hit, wo, rng, brdfW, pdf);
+            if (max(brdfW.x, max(brdfW.y, brdfW.z)) <= 0.0) break;
             tp *= brdfW;
 
             if (bounce >= 2u) {
@@ -100,6 +101,8 @@ public void mainCornellReference(uint3 dtid : SV_DispatchThreadID) {
     gHdrFb[idx] = float4(prev.xyz + sumRad, prev.w + float(pc.sppCount));
 }
 
+// Longest training suffix the GPU Cornell tracer can store per ray (VkCornellRenderer refuses a
+// session whose maxSuffixBounces is larger: kCornellGpuMaxSuffixBounces).
 static const uint MAX_LOCAL_SUFFIX = 6u;
 
 [shader("compute")]
@@ -120,7 +123,7 @@ public void mainCornellPathTraceNrc(uint3 dtid : SV_DispatchThreadID) {
 
     uint spp = max(pc.sppCount, 1u);
     float invSpp = 1.0 / float(spp);
-    uint maxSuffix = min(pc.maxSuffixBounces, MAX_LOCAL_SUFFIX - 1u);
+    uint maxSuffix = min(pc.maxSuffixBounces, MAX_LOCAL_SUFFIX);
 
     float3 pixelDirect = float3(0.0, 0.0, 0.0);
 
@@ -135,6 +138,7 @@ public void mainCornellPathTraceNrc(uint3 dtid : SV_DispatchThreadID) {
         bool renderTerminated = false;
 
         bool inSuffix = false;
+        bool trainDone = false; // terminal vertex recorded: the suffix is complete
         float trainSpreadSqrt = 0.0;
         uint suffixCount = 0u;
         bool hasBootstrap = false;
@@ -181,7 +185,7 @@ public void mainCornellPathTraceNrc(uint3 dtid : SV_DispatchThreadID) {
                 (void)cynrcAppendQuery(q, gQueries, gQueryCount, pc.maxQueries);
                 renderTerminated = true;
 
-                if (!isTrainPixel) break;
+                if (!isTrainPixel || trainDone) break;
                 if (!inSuffix) {
                     inSuffix = true;
                     trainSpreadSqrt = 0.0;
@@ -193,7 +197,7 @@ public void mainCornellPathTraceNrc(uint3 dtid : SV_DispatchThreadID) {
                 pixelDirect += tp * direct;
             }
 
-            if (isTrainPixel && !inSuffix && bounce == 0u) {
+            if (isTrainPixel && !inSuffix && !trainDone && bounce == 0u) {
                 inSuffix = true;
                 trainSpreadSqrt = 0.0;
             }
@@ -204,12 +208,15 @@ public void mainCornellPathTraceNrc(uint3 dtid : SV_DispatchThreadID) {
             if (inSuffix) {
                 bool suffixFull = (suffixCount >= maxSuffix) ||
                     (suffixCount >= 2u && cynrcShouldTerminatePath(trainSpreadSqrt, primaryA0, pc.trainSpreadTerminationC));
-                if (suffixFull && renderTerminated) {
+                if (suffixFull) {
+                    // Terminal vertex right after the last suffix vertex; the render path goes on if it
+                    // has not queried the cache yet.
                     terminalVtx = makeTrainVertexGpu(hit, wo, direct, float3(0.0, 0.0, 0.0), CYNRC_VERTEX_FLAG_TERMINAL);
                     hasBootstrap = true;
-                    break;
-                }
-                if (suffixCount < maxSuffix) {
+                    inSuffix = false;
+                    trainDone = true;
+                    if (renderTerminated) break;
+                } else {
                     localVtx[suffixCount] = makeTrainVertexGpu(hit, wo, direct, brdfW, 0u);
                     ++suffixCount;
                 }
@@ -218,6 +225,7 @@ public void mainCornellPathTraceNrc(uint3 dtid : SV_DispatchThreadID) {
             if (!renderTerminated) {
                 tp *= brdfW;
             }
+            if (max(brdfW.x, max(brdfW.y, brdfW.z)) <= 0.0) break; // no energy (Phong lobe below the surface)
 
             float3 nextOrig = hit.position + hit.normal * 1e-3;
             CornellHit nextHit = intersectCornellGpu(nextOrig, wi, pc, 1e-4, 1e20);

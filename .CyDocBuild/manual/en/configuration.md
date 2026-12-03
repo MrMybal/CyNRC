@@ -5,7 +5,7 @@ description: Choose a preset, scene mapping, radiometry and training budget.
 section: Guide
 parent: overview
 order: 2
-revision: 2
+revision: 3
 ---
 
 ## Presets {#presets}
@@ -28,7 +28,7 @@ Create a configuration with `NrcConfig::makePreset(preset, sceneMin, sceneMax)` 
 
 ## Radiance conventions {#radiometry}
 
-Reflectance factorization is enabled by default. Training demodulates radiance using diffuse and specular reflectance with an epsilon floor; queries remodulate the prediction. Supply linear radiance and albedo, rather than display-encoded RGB.
+Reflectance factorization is enabled by default. Training divides each radiance channel by its reflectance factor plus `demodEpsilon`; queries multiply the prediction by the same `factor + demodEpsilon`, so the round trip is exact. A channel whose reflectance is zero stays black after remodulation. The C++ `remodulateRadiance` and Slang `cynrcRemodulateRadiance` helpers take the epsilon explicitly; pass `NrcSpaceParams::demodEpsilon`. Supply linear radiance and albedo, rather than display-encoded RGB.
 
 Use `cacheIndirectOnly = false` for total-radiance path-tracing queries. For a raster indirect-light buffer, set `cacheIndirectOnly = true` before creating the session and construct matching training data. Add the returned indirect lighting to the renderer’s direct lighting once. This option changes training-target resolution; it cannot turn an already trained total-radiance model into an indirect-only model.
 
@@ -38,7 +38,7 @@ Use `cacheIndirectOnly = false` for total-radiance path-tracing queries. For a r
 | --- | --- | --- |
 | `trainBatchSize` | 16384 | Samples per optimization step |
 | `trainStepsPerFrame` | 2 | Steps when no explicit override is supplied |
-| `maxSuffixBounces` | 4 | Maximum training suffix length |
+| `maxSuffixBounces` | 4 | Maximum training suffix length, excluding the bootstrap terminal (the bundled GPU Cornell renderer accepts up to `kCornellGpuMaxSuffixBounces` = 6) |
 | `bootstrapMinTrainSteps` | 1 | Warmup before cache bootstrap |
 | `learningRate` / `encodingLearningRate` | 0.01 / 0.02 | MLP and encoding learning rates |
 | `enableEma` / `emaDecay` | true / 0.99 | Smoothed inference weights |

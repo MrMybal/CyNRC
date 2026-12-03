@@ -64,7 +64,7 @@ cmake --build --preset cpu-release
 ctest --preset cpu-release --output-on-failure
 ```
 
-The CPU target `cynrc::core` needs neither Vulkan nor Slang. Link `cynrc::vk` for GPU integration. The project currently uses source targets rather than an install/export package.
+The CPU target `cynrc::core` needs neither Vulkan nor Slang. `cpu-debug` builds the Debug configuration and `cpu-asan` adds AddressSanitizer (plus UBSan on GCC/Clang). Link `cynrc::vk` for GPU integration. The project currently uses source targets rather than an install/export package.
 
 <details>
 <summary><strong>Vulkan build, example and benchmarks</strong></summary>

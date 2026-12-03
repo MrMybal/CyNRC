@@ -18,14 +18,8 @@ NrcConfig NrcConfig::makePreset(NrcPreset preset, Vec3 sceneMin, Vec3 sceneMax) 
     cfg.aabbMax = sceneMax;
 
     switch (preset) {
-    case NrcPreset::Ultra:
-        cfg.trainBatchSize = 16384u;
-        cfg.trainStepsPerFrame = 2u;
-        cfg.learningRate = 1.0e-2f;
-        cfg.encodingLearningRate = 2.0e-2f;
-        cfg.emaDecay = 0.99f;
-        break;
-    case NrcPreset::Balanced:
+    case NrcPreset::Ultra:    // Ultra and Balanced train the same way; they differ by their network
+    case NrcPreset::Balanced: // (buildCynnlNetworkConfig)
         cfg.trainBatchSize = 16384u;
         cfg.trainStepsPerFrame = 2u;
         cfg.learningRate = 1.0e-2f;
@@ -78,6 +72,9 @@ Status validateNrcConfig(const NrcConfig& cfg) {
     }
     if (cfg.spreadTerminationC < 0.0f || !std::isfinite(cfg.spreadTerminationC)) {
         return Status::error(StatusCode::InvalidArgument, "NrcConfig spreadTerminationC must be >= 0");
+    }
+    if (cfg.trainSpreadTerminationC < 0.0f || !std::isfinite(cfg.trainSpreadTerminationC)) {
+        return Status::error(StatusCode::InvalidArgument, "NrcConfig trainSpreadTerminationC must be >= 0");
     }
     if (cfg.maxSuffixBounces == 0u || cfg.maxSuffixBounces > 16u) {
         return Status::error(StatusCode::InvalidArgument, "NrcConfig maxSuffixBounces must be in [1, 16]");

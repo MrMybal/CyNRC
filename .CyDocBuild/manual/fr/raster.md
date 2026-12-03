@@ -5,7 +5,7 @@ description: Interroger un cache indirect depuis un G-buffer en pleine, demi ou 
 section: Intégration
 parent: integration
 order: 13
-sourceRevision: 1
+sourceRevision: 2
 ---
 
 ## Préparer les entrées {#gbuffer}
@@ -42,6 +42,6 @@ Les slices nommées correspondent aux tampons hôtes. `indirectOutput` contient 
 
 ## Choisir la résolution {#resolution}
 
-`Full`, `Half` et `Quarter` divisent chaque dimension de l’image par 1, 2 et 4. Le quart de résolution utilise donc environ seize fois moins de requêtes réseau. Les modes réduits appliquent une reconstruction bilatérale guidée par la profondeur et la normale dans l’espace démodulé, puis une remodulation par l’albédo en pleine résolution.
+`Full`, `Half` et `Quarter` divisent chaque dimension de l’image par 1, 2 et 4. Le quart de résolution utilise donc environ seize fois moins de requêtes réseau. Seuls les pixels basse résolution dont l’échantillon du G-buffer est valide atteignent le réseau : la passe de requête les compacte sur le GPU et l’inférence est lancée en indirect, si bien que les pixels de fond ou masqués ne coûtent aucun calcul MLP. Les modes réduits appliquent une reconstruction bilatérale guidée par la profondeur et la normale dans l’espace démodulé, puis une remodulation par l’albédo en pleine résolution.
 
 `bilateralDepthSigma` vaut 0.05 par défaut et `bilateralNormalPower` vaut 32. Adaptez le sigma à l’échelle des profondeurs linéaires fournies. Examinez les bords géométriques, les surfaces fines et les zones découvertes ; la reconstruction des textures et celle de la géométrie ont des limites différentes. Comparez au mode Full pour diagnostiquer les artefacts.

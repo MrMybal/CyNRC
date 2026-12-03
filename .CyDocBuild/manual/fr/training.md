@@ -5,7 +5,7 @@ description: Construire les suffixes d’entraînement, amorcer leurs cibles et 
 section: Intégration
 parent: integration
 order: 14
-sourceRevision: 1
+sourceRevision: 2
 ---
 
 ## Enregistrer les suffixes {#suffixes}
@@ -14,7 +14,7 @@ Le moteur trace des suffixes d’entraînement sélectionnés en parallèle des 
 
 Chaque sommet contient son échantillon de surface, `directRadiance` (radiance directe ou émise, diffusée vers le sommet précédent) et `bounceThroughput` (poids local BSDF × cosinus / PDF vers le sommet suivant). Ces poids locaux sont différents du poids accumulé du chemin caméra d’une requête.
 
-Activez les indicateurs de validité des sommets. Pour un suffixe se terminant par une estimation du cache, activez l’indicateur d’amorçage de l’enregistrement et faites pointer `terminalVertex` vers la surface terminale valide. Pour un chemin explicitement terminé sans amorçage, laissez cet indicateur désactivé. Les fonctions GPU `cynrcReserveTrainVertices` et `cynrcAppendTrainRecord` réservent de la place et renvoient `CYNRC_INVALID_INDEX` en cas de dépassement ; vérifiez ce résultat avant toute écriture.
+Chaque sommet doit être la surface atteinte depuis le précédent par son `bounceThroughput` : ne sautez jamais un rebond entre deux sommets enregistrés. Un chemin qui se termine par un poids BSDF nul ou sous la surface clôt le suffixe. Activez les indicateurs de validité des sommets. Pour un suffixe se terminant par une estimation du cache, activez l’indicateur d’amorçage de l’enregistrement et faites pointer `terminalVertex` vers la surface terminale valide. Pour un chemin explicitement terminé sans amorçage, laissez cet indicateur désactivé. Les fonctions GPU `cynrcReserveTrainVertices` et `cynrcAppendTrainRecord` réservent de la place et renvoient `CYNRC_INVALID_INDEX` en cas de dépassement ; vérifiez ce résultat avant toute écriture.
 
 ## Résoudre et optimiser {#resolve}
 

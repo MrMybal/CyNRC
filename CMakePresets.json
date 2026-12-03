@@ -26,6 +26,15 @@
       }
     },
     {
+      "name": "cpu-asan",
+      "displayName": "CPU-only Debug + AddressSanitizer (+ UBSan on GCC/Clang)",
+      "inherits": "cpu-debug",
+      "binaryDir": "${sourceDir}/build/cpu-asan",
+      "cacheVariables": {
+        "CYNRC_ENABLE_SANITIZERS": "ON"
+      }
+    },
+    {
       "name": "vk-release",
       "displayName": "Vulkan + Slang Release",
       "generator": "Ninja",
@@ -48,6 +57,10 @@
       "configurePreset": "cpu-debug"
     },
     {
+      "name": "cpu-asan",
+      "configurePreset": "cpu-asan"
+    },
+    {
       "name": "vk-release",
       "configurePreset": "vk-release"
     }
@@ -56,12 +69,30 @@
     {
       "name": "cpu-release",
       "configurePreset": "cpu-release",
-      "output": { "outputOnFailure": true }
+      "output": {
+        "outputOnFailure": true
+      }
+    },
+    {
+      "name": "cpu-debug",
+      "configurePreset": "cpu-debug",
+      "output": {
+        "outputOnFailure": true
+      }
+    },
+    {
+      "name": "cpu-asan",
+      "configurePreset": "cpu-asan",
+      "output": {
+        "outputOnFailure": true
+      }
     },
     {
       "name": "vk-release",
       "configurePreset": "vk-release",
-      "output": { "outputOnFailure": true }
+      "output": {
+        "outputOnFailure": true
+      }
     }
   ]
 }

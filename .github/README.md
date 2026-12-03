@@ -1,6 +1,6 @@
 # GitHub Actions
 
-The workflow builds CPU targets on Windows and Ubuntu, compiles Vulkan/Slang targets on Ubuntu and runs the CPU tests from that GPU-enabled build. GPU quality tests run locally on a compatible Vulkan device rather than on a hosted GPU runner.
+The workflow builds and tests the CPU targets on Windows and Ubuntu in Release (`cpu-release`) and Debug (`cpu-debug`), plus an AddressSanitizer/UndefinedBehaviorSanitizer job (`cpu-asan`) on Ubuntu. It also compiles the Vulkan/Slang targets on Ubuntu and runs both the CPU tests and the Vulkan tests on Mesa lavapipe (`CYNRC_VK_DEVICE=llvmpipe`). Lavapipe is a software rasterizer: it checks correctness, not performance, and exercises the fallback backends rather than cooperative matrix/vector paths, which still need a local run on a compatible GPU.
 
 ## Private CyNNL dependency
 

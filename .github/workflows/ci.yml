@@ -11,12 +11,17 @@ permissions:
 
 jobs:
   cpu-headless:
-    name: CPU Headless (${{ matrix.os }})
+    name: CPU Headless (${{ matrix.os }}, ${{ matrix.preset }})
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
         os: [ ubuntu-latest, windows-latest ]
+        preset: [ cpu-release, cpu-debug ]
+        include:
+          # AddressSanitizer + UndefinedBehaviorSanitizer (Debug), CyNNL included
+          - os: ubuntu-latest
+            preset: cpu-asan
 
     steps:
       - name: Checkout CyNRC
@@ -42,19 +47,23 @@ jobs:
 
       - name: Configure (CPU-only, zero Vulkan)
         working-directory: CyNRC
-        run: cmake --preset cpu-release -DCYNNL_DIR=../CyNNL
+        run: cmake --preset ${{ matrix.preset }} -DCYNNL_DIR=../CyNNL
 
       - name: Build cynrc_core & cynrc-tests-cpu
         working-directory: CyNRC
-        run: cmake --build --preset cpu-release
+        run: cmake --build --preset ${{ matrix.preset }}
 
       - name: Run cynrc-tests-cpu
         working-directory: CyNRC
-        run: ctest --preset cpu-release --output-on-failure
+        env:
+          ASAN_OPTIONS: ${{ runner.os == 'Linux' && 'detect_leaks=1:abort_on_error=1' || '' }}
+          UBSAN_OPTIONS: print_stacktrace=1:halt_on_error=1
+        run: ctest --preset ${{ matrix.preset }} --output-on-failure
 
   vulkan-slang-build:
-    name: Vulkan 1.3 + Slang Build (Ubuntu)
+    name: Vulkan 1.3 + Slang Build & Tests (Ubuntu, lavapipe)
     runs-on: ubuntu-latest
+    timeout-minutes: 90
 
     steps:
       - name: Checkout CyNRC
@@ -86,3 +95,11 @@ jobs:
       - name: Run CPU tests from Vulkan build
         working-directory: CyNRC
         run: ctest --test-dir build/vk-release -R cynrc-tests-cpu --output-on-failure
+
+      # GPU tests on Mesa lavapipe (software Vulkan 1.3): CoopMat / CoopVec are absent there, so this
+      # covers the FP16 and descriptor-arena fallbacks.
+      - name: Run Vulkan tests (lavapipe)
+        working-directory: CyNRC
+        env:
+          CYNRC_VK_DEVICE: llvmpipe
+        run: ctest --test-dir build/vk-release -R cynrc-tests-vulkan --output-on-failure --timeout 3600

@@ -5,10 +5,52 @@
 
 #include "cynrc/core/cornell_scene.hpp"
 
+#include "cynnl/core/thread_pool.hpp"
+
+#include <algorithm>
 #include <cmath>
 #include <vector>
 
 using namespace cynrc;
+
+namespace {
+
+// Chain links of the traced training data: suffix vertex i -> i+1 and last suffix vertex -> terminal.
+// A link is contiguous when the later vertex's view direction points back at the earlier vertex.
+struct ChainCheck {
+    uint32_t links = 0u;
+    uint32_t contiguous = 0u;
+    uint32_t terminals = 0u;
+    uint32_t litTerminals = 0u;
+};
+
+ChainCheck checkTrainingChains(const std::vector<NrcTrainRecord>& records,
+                               const std::vector<NrcTrainVertex>& vertices) {
+    ChainCheck c{};
+    auto link = [&](const NrcTrainVertex& a, const NrcTrainVertex& b) {
+        const Vec3 back = normalize(Vec3(a.position) - Vec3(b.position));
+        ++c.links;
+        if (dot(back, Vec3(b.viewDir)) > 0.98f) {
+            ++c.contiguous;
+        }
+    };
+    for (const auto& r : records) {
+        for (uint32_t k = 0u; k + 1u < r.vertexCount; ++k) {
+            link(vertices[r.vertexOffset + k], vertices[r.vertexOffset + k + 1u]);
+        }
+        if (r.terminalVertex != kInvalidIndex) {
+            const auto& tv = vertices[r.terminalVertex];
+            link(vertices[r.vertexOffset + r.vertexCount - 1u], tv);
+            ++c.terminals;
+            if (std::max({tv.directRadiance[0], tv.directRadiance[1], tv.directRadiance[2]}) > 0.0f) {
+                ++c.litTerminals;
+            }
+        }
+    }
+    return c;
+}
+
+} // namespace
 
 TEST_CASE("Cornell Box CPU End-to-End (64x64): PT + CyNRC captures multi-bounce color bleeding vs 1-bounce") {
     constexpr uint32_t kW = 64u;
@@ -289,4 +331,65 @@ TEST_CASE("Cornell Box CPU Dynamic Light Adaptation: abrupt color & position shi
     CHECK(adaptedMetrics.nanOrInfCount == 0u);
     CHECK(adaptedMetrics.mse < staleMetrics.mse * 0.45);
     CHECK(adaptedMetrics.psnrDb > staleMetrics.psnrDb + 3.5);
+}
+
+TEST_CASE("Cornell Box CPU training chains: contiguous suffixes and lit terminal vertices") {
+    // Regressions: (1) the terminal vertex had no direct light (indirect-only targets were too dark);
+    // (2) when the suffix filled up before the render path queried the cache, the terminal vertex was
+    // recorded several bounces later, detached from the chain.
+    CornellSceneParams scene{};
+    for (uint32_t maxSuffix : {1u, 3u}) {
+        NrcConfig cfg = NrcConfig::makePreset(NrcPreset::Lite, {-1.05f, -1.05f, -1.05f}, {1.05f, 1.05f, 1.05f});
+        cfg.cacheIndirectOnly = true;
+        cfg.maxSuffixBounces = maxSuffix;
+        cfg.spreadTerminationC = 1.0e6f; // the render path goes to maxRenderBounces: longer than the suffix
+        auto sess = CpuNrcSession::create(cfg).value();
+
+        CornellRenderConfig rc{};
+        rc.width = 48u;
+        rc.height = 48u;
+        rc.trainPixelStride = 3u;
+        rc.maxRenderBounces = 5u;
+        rc.keepTrainingData = true;
+        const auto frame = renderCornellNrcFrameCpu(scene, rc, sess, /*runTraining=*/true);
+        REQUIRE(frame.trainRecords.size() == frame.trainRecordCount);
+        REQUIRE(frame.trainVertices.size() == frame.trainVertexCount);
+
+        const ChainCheck c = checkTrainingChains(frame.trainRecords, frame.trainVertices);
+        INFO("maxSuffix=" << maxSuffix << " links=" << c.links << " contiguous=" << c.contiguous
+             << " terminals=" << c.terminals << " lit=" << c.litTerminals);
+        REQUIRE(c.terminals > 100u);
+        CHECK(static_cast<double>(c.contiguous) >= 0.99 * static_cast<double>(c.links));
+        CHECK(static_cast<double>(c.litTerminals) >= 0.2 * static_cast<double>(c.terminals));
+    }
+}
+
+TEST_CASE("Cornell Box CPU NRC frame is identical with 1 or many threads") {
+    CornellSceneParams scene{};
+    NrcConfig cfg = NrcConfig::makePreset(NrcPreset::Lite, {-1.05f, -1.05f, -1.05f}, {1.05f, 1.05f, 1.05f});
+    CornellRenderConfig rc{};
+    rc.width = 40u;
+    rc.height = 40u;
+    rc.trainPixelStride = 5u;
+    rc.keepTrainingData = true;
+
+    auto run = [&](uint32_t threads) {
+        cynnl::setThreadCount(threads);
+        auto sess = CpuNrcSession::create(cfg).value();
+        return renderCornellNrcFrameCpu(scene, rc, sess, /*runTraining=*/false);
+    };
+    const auto serial = run(1u);
+    const auto parallel = run(8u);
+    cynnl::setThreadCount(0u);
+
+    REQUIRE(serial.queryCount == parallel.queryCount);
+    REQUIRE(serial.trainRecords.size() == parallel.trainRecords.size());
+    REQUIRE(serial.trainVertices.size() == parallel.trainVertices.size());
+    for (size_t i = 0u; i < serial.trainRecords.size(); ++i) {
+        CHECK(serial.trainRecords[i].vertexOffset == parallel.trainRecords[i].vertexOffset);
+        CHECK(serial.trainRecords[i].terminalVertex == parallel.trainRecords[i].terminalVertex);
+    }
+    for (size_t i = 0u; i < serial.image.size(); ++i) {
+        CHECK(serial.image[i].x == parallel.image[i].x);
+    }
 }

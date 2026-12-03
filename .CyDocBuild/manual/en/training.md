@@ -5,7 +5,7 @@ description: Construct training suffixes, bootstrap their targets and reset afte
 section: Integration
 parent: integration
 order: 14
-revision: 1
+revision: 2
 ---
 
 ## Record path suffixes {#suffixes}
@@ -14,7 +14,7 @@ The engine traces selected training suffixes alongside rendering paths. Store co
 
 Each vertex stores its surface sample, `directRadiance` (direct/emitted scattered radiance toward the previous vertex) and `bounceThroughput` (the local BSDF × cosine / PDF weight toward the next vertex). These are local weights, distinct from a query’s accumulated camera-path throughput.
 
-Set valid vertex flags. For a suffix ending with a cache estimate, set the record’s bootstrap flag and point `terminalVertex` at the valid terminal surface. For an explicitly terminated path without bootstrap, leave that flag unset. GPU helpers `cynrcReserveTrainVertices` and `cynrcAppendTrainRecord` reserve space and return `CYNRC_INVALID_INDEX` on overflow; check this before writing.
+Each vertex must be the surface reached from the previous one through its `bounceThroughput`: never skip a bounce between two stored vertices. A path that ends with a zero BSDF weight or below the surface ends the suffix. Set valid vertex flags. For a suffix ending with a cache estimate, set the record’s bootstrap flag and point `terminalVertex` at the valid terminal surface. For an explicitly terminated path without bootstrap, leave that flag unset. GPU helpers `cynrcReserveTrainVertices` and `cynrcAppendTrainRecord` reserve space and return `CYNRC_INVALID_INDEX` on overflow; check this before writing.
 
 ## Resolve and optimize {#resolve}
 

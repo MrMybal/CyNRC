@@ -14,6 +14,10 @@
 
 namespace cynrc::vk {
 
+// Longest training suffix the GPU Cornell path tracer stores per ray (per-thread array in
+// cornell_pathtrace.slang). recordPathTraceNrc refuses a session whose maxSuffixBounces is larger.
+inline constexpr uint32_t kCornellGpuMaxSuffixBounces = 6u;
+
 // GPU Vulkan Compute Cornell Box renderer (Ground Truth, 1-bounce, Wavefront PT + CyNRC, and G-Buffer Raster GI).
 class VkCornellRenderer {
 public:

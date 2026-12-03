@@ -4,7 +4,7 @@ title: Performances et qualité
 description: Reproduire les mesures GPU et comparer le cache au moteur de référence fourni.
 section: Référence
 order: 21
-sourceRevision: 2
+sourceRevision: 3
 ---
 
 ## Méthode de mesure {#method}
@@ -23,9 +23,9 @@ La durée totale inclut la préparation des requêtes, l’inférence CyNNL et l
 
 | Préréglage | Total 1080p (ms) | Total 1440p (ms) |
 | --- | ---: | ---: |
-| Ultra | 9.798 | 17.234 |
-| Balanced | 6.166 | 11.677 |
-| Lite | 2.813 | 5.337 |
+| Ultra | 4.676 | 8.446 |
+| Balanced | 3.752 | 6.831 |
+| Lite | 1.496 | 2.445 |
 
 ## Entraînement en ligne {#training}
 
@@ -43,16 +43,16 @@ La durée totale inclut le compactage du G-buffer, l’inférence et la reconstr
 
 | Préréglage | Résolution | Full (ms) | Half (ms) | Quarter (ms) |
 | --- | --- | ---: | ---: | ---: |
-| Ultra | 1080p | 13.571 | 3.486 | 1.035 |
-| Ultra | 1440p | 24.660 | 6.606 | 1.754 |
-| Balanced | 1080p | 10.012 | 2.537 | 0.797 |
-| Balanced | 1440p | 18.449 | 4.502 | 1.320 |
-| Lite | 1080p | 4.223 | 1.179 | 0.439 |
-| Lite | 1440p | 7.508 | 2.101 | 0.728 |
+| Ultra | 1080p | 4.531 | 1.199 | 0.457 |
+| Ultra | 1440p | 7.696 | 2.043 | 0.757 |
+| Balanced | 1080p | 3.665 | 1.045 | 0.421 |
+| Balanced | 1440p | 6.282 | 1.946 | 0.669 |
+| Lite | 1080p | 1.457 | 0.551 | 0.297 |
+| Lite | 1440p | 2.532 | 0.920 | 0.477 |
 
 ## Qualité de la Cornell Box {#quality}
 
-En 512 × 512 avec Balanced et la référence fournie à huit rebonds et 256 échantillons par pixel, l’exemple obtient 19.994 dB de PSNR à un rebond, 29.095 dB pour PT + CyNRC à l’image 30 et 30.339 dB à l’image 40 après le changement de lumière. La sortie raster indirecte seule atteint 33.848 dB en Full et 34.133 dB en Quarter avec reconstruction bilatérale, par comparaison avec la référence indirecte.
+En 512 × 512 avec Balanced et la référence fournie à huit rebonds et 256 échantillons par pixel, l’exemple obtient 20.231 dB de PSNR à un rebond, 29.532 dB pour PT + CyNRC à l’image 30 et 30.434 dB à l’image 40 après le changement de lumière. La sortie raster indirecte seule atteint 34.667 dB en Full et 35.027 dB en Quarter avec reconstruction bilatérale, par comparaison avec la référence indirecte.
 
 Ces valeurs correspondent à la scène d’exemple et à ses paramètres d’échantillonnage et d’entraînement. La complexité de la scène, le bruit, la couverture d’entraînement, la précision et le backend influencent la qualité. Utilisez la [commande d’exemple](doc:quickstart#render) et examinez les images, particulièrement les bords géométriques et les zones récemment visibles.
 

@@ -330,13 +330,14 @@ public float3 evalDirectNeeGpu(CornellHit hit, float3 wo, CornellGpuParams p, in
 
     float3 brdf = hit.diffuseAlbedo * CYNRC_INV_PI;
     if (cornellLuminance(hit.specularAlbedo) > 1e-5) {
-        float3 h = cynrcSafeNormalize(wi + wo);
-        float ndoth = max(0.0, dot(hit.normal, h));
+        // Energy-normalized modified Phong, the BRDF sampleBrdfGpu samples
+        float3 refl = cynrcSafeNormalize(2.0 * dot(hit.normal, wo) * hit.normal - wo);
+        float cosAlpha = max(0.0, dot(refl, wi));
         float rough = clamp(hit.roughness, 0.04, 1.0);
         float r2 = rough * rough;
         float shininess = max(1.0, 2.0 / (r2 * r2) - 2.0);
         float specNorm = (shininess + 2.0) / (2.0 * CYNRC_PI);
-        brdf += hit.specularAlbedo * (specNorm * pow(ndoth, shininess));
+        brdf += hit.specularAlbedo * (specNorm * pow(cosAlpha, shininess));
     }
     return brdf * p.lightEmission * geom;
 }
@@ -363,16 +364,14 @@ public float3 sampleBrdfGpu(CornellHit hit, float3 wo, inout PcgRng rng, out flo
         float3 t, b;
         cornellBuildBasis(refl, t, b);
         float3 wi = cynrcSafeNormalize(t * (sinA * cos(phi)) + b * (sinA * sin(phi)) + refl * cosA);
-        if (dot(wi, hit.normal) <= 0.0) {
-            float dPdf = 0.0;
-            wi = cornellSampleCosineHemisphere(hit.normal, u1, u2, dPdf);
-            outPdf = dPdf;
-            outWeight = hit.diffuseAlbedo;
-            return wi;
-        }
         float lobePdf = ((shininess + 1.0) / (2.0 * CYNRC_PI)) * pow(cosA, shininess);
         outPdf = max(specProb * lobePdf, 1e-5);
-        outWeight = hit.specularAlbedo / specProb;
+        float cosIn = dot(wi, hit.normal);
+        if (cosIn <= 0.0) {
+            outWeight = float3(0.0, 0.0, 0.0); // below the surface: no energy, the path ends
+            return wi;
+        }
+        outWeight = hit.specularAlbedo * (((shininess + 2.0) / (shininess + 1.0)) * cosIn / specProb);
         return wi;
     }
 

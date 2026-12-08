@@ -10,8 +10,10 @@ target_include_directories(cynrc-bench
 
 target_link_libraries(cynrc-bench
     PRIVATE
-        cynrc::vk
+        cynrc::cornell_vk
         cynnl::vk_headless
 )
 
 cynrc_configure_target(cynrc-bench)
+target_compile_definitions(cynrc-bench PRIVATE "CYNRC_TEST_SPIRV_DIR=\"${CYNRC_SPIRV_OUTPUT_DIR}\"")
+add_dependencies(cynrc-bench cynrc_spirv)

@@ -6,6 +6,7 @@
 #include "cynnl/vk/buffer.hpp"
 #include "cynnl/vk/context.hpp"
 #include "cynnl/vk/headless_host.hpp"
+#include "cynrc/vk/shader_source.hpp"
 
 #include <algorithm>
 #include <memory>
@@ -18,7 +19,12 @@ namespace cynrc::vk::test {
 // enables what cynnl::vk::queryDeviceRequirements() reports and hands the enabled feature chain to
 // the non-owning cynnl::vk::VkContext. Environment: CYNRC_VK_DEVICE / CYNNL_VK_DEVICE (device name
 // filter), CYNNL_VK_VALIDATION=1 (Khronos validation + synchronization validation),
-// CYNNL_VK_DISABLE=coopmat,coopvec,dp4a,atomics,push,bda,sgsc (exercise the fallbacks).
+// CYNNL_VK_DISABLE=coopmat,coopvec,dp4a,atomics,push,bda,sgsc (exercise the fallbacks: features left
+// off the device), CYNRC_VK_FORCE_COMMON=1 (features on, but the derived context sets
+// ExternalVkContext::disableCooperativeVector/Matrix: the common path, as an engine would force it),
+// CYNRC_VK_SPIRV_FROM_DIR=1 (CyNRC's programs from the SPIR-V files of the build through
+// ExternalVkContext::shaderSource; always the case when cynrc_vk embeds none).
+// ctx() is a VkContext derived from the host's ExternalVkContext (VkContext::create), as an engine does.
 class VkTestHarness {
 public:
     VkTestHarness() = default;
@@ -33,7 +39,11 @@ public:
     void shutdown() noexcept;
 
     [[nodiscard]] bool ok() const noexcept { return initialized_; }
-    [[nodiscard]] const cynnl::vk::VkContext& ctx() const noexcept { return host_->ctx(); }
+    [[nodiscard]] const cynnl::vk::VkContext& ctx() const noexcept { return ctx_; }
+    // The ExternalVkContext ctx() was created from (tests derive their own variants of it).
+    [[nodiscard]] const cynnl::vk::ExternalVkContext& externalContext() const noexcept { return ext_; }
+    [[nodiscard]] bool forcedCommonPath() const noexcept { return forceCommon_; }
+    [[nodiscard]] bool spirvFromDirectory() const noexcept { return spirvFromDir_; }
     [[nodiscard]] VkQueue queue() const noexcept { return host_->queue(); }
     [[nodiscard]] VkCommandPool commandPool() const noexcept { return host_->commandPool(); }
     [[nodiscard]] const std::string& initError() const noexcept { return initError_; }
@@ -114,7 +124,12 @@ public:
 private:
     bool initialized_ = false;
     std::string initError_;
+    bool forceCommon_ = false;
+    bool spirvFromDir_ = false;
     std::unique_ptr<cynnl::vk::HeadlessHost> host_;
+    cynrc::vk::SpirvLibrary spirv_;
+    cynnl::vk::ExternalVkContext ext_{};
+    cynnl::vk::VkContext ctx_;
 };
 
 } // namespace cynrc::vk::test

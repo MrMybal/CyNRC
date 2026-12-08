@@ -5,7 +5,7 @@ description: Bind the live CyNNL weight buffers and evaluate the cache inside a 
 section: Integration
 parent: integration
 order: 12
-revision: 2
+revision: 3
 ---
 
 ## Bind the weights {#weights}
@@ -29,6 +29,37 @@ float3 cachedRadiance = cynrcEvalInlineFp16(
 ```
 
 This is a shader integration fragment; the engine declares and binds the named buffers and surface values. The activation, layer count and encoding width come from the descriptor. The result is radiance after reflectance remodulation. Apply the rendering path’s throughput once.
+
+## One call, both paths {#call}
+
+Since CyNRC 0.2 the host shader calls `cynrcEvalInline`, which has the same signature in `cynrc` (FP16) and `cynrc_coopvec` (cooperative vectors when the network's CoopVec buffers are ready, FP16 otherwise). The network is reached either through bound buffers (`CynnlInlineBuffers`) or through device addresses (`CynnlInlineAddresses`):
+
+```hlsl
+import cynrc;
+#if defined(CYVEYL_COOPVEC)
+import cynrc_coopvec;               // build: -profile spirv_1_6 -capability spvCooperativeVectorNV
+#endif
+
+float3 cachedRadiance = cynrcEvalInline(
+    position, viewDir, normal, roughness, kd, ks, space, desc, network);
+```
+
+Build the shader twice, with and without the CoopVec define: nothing else changes. Bound buffers follow `cynnl::vk::InlineBinding` (encoding slices, grid levels, FP16 encoding parameters, MLP layers, FP16 MLP parameters, CoopVec layers, weights and biases); a network without CoopVec buffers may bind any small buffer in their place. `cynrcEvalInlineFp16` and `cynrcEvalInlineCoopVec` remain for 0.1 shaders.
+
+## Device addresses {#addresses}
+
+A host shader whose bindings are counted (Cyveyl's path hooks) reaches the whole session through one 64-bit address. Create the session with `VkNrcCreateInfo::deviceAddressBuffers = true` (the device needs `bufferDeviceAddress` and `shaderInt64`). `recordBeginFrame` then writes an `NrcDeviceData` block (336 bytes) and makes it visible to every stage; pass `deviceDataAddress()` to the shader (Cyveyl: `PathHookContext::hostData`):
+
+```hlsl
+NrcDeviceData d = cynrcLoadDeviceData(hostData);
+float3 cached = cynrcEvalInline(p, wo, n, roughness, kd, ks, d.space, d.desc, d.network);
+cynrcAppendQueryAt(d, query);                       // Mode 1 queries
+uint first = cynrcReserveTrainVerticesAt(d, count); // training suffixes
+cynrcWriteTrainVertexAt(d, first + i, vertex);
+cynrcAppendTrainRecordAt(d, record);
+```
+
+The block holds the inline descriptor (EMA weights when enabled), the `NrcSpaceParams` set before `recordBeginFrame`, the capacities, the network addresses (`cynnl::vk::inlineInferAddresses`) and the addresses of the query, record and vertex buffers and their counters. `deviceData(useEma)` returns the same values on the CPU for an engine that prefers to put them in its own push constants or uniform buffer.
 
 ## Cooperative vectors {#coopvec}
 

@@ -5,7 +5,7 @@ description: En-têtes publics, opérations de session CPU, enregistrement Vulka
 section: Référence
 kind: api
 order: 20
-sourceRevision: 2
+sourceRevision: 3
 ---
 
 ## Session CPU {#cpu}
@@ -59,6 +59,13 @@ Incluez `cynrc/vk/session.hpp`. `VkNrcSession::create(const VkContext&, const Vk
 | `recordRasterGi(cmd, gbuf, indirectGiOut, useEma, profiler, tsBaseIdx)` | Résout les entrées G-buffer et reconstruit la GI raster |
 | `uploadFromCpu(queue, pool, cpu)` / `downloadToCpu(queue, pool, cpu)` | Transfère l’état réseau entre sessions compatibles |
 | `resetCache(queue, pool, newSeed)` | Réinitialise le cache GPU |
+| `recordUploadFromCpu(cmd, cpu, staging)` / `recordDownloadToCpu(cmd, staging)` + `applyDownloadToCpu(data, bytes, cpu)` | Les mêmes transferts, enregistrés : ni file ni attente (`uploadStagingBytes()`, `downloadStagingBytes()`) |
+| `recordResetCache(cmd, staging, seed)` | Réinitialisation enregistrée : les poids d’une session neuve de graine `seed` |
+| `recordTrainStateReadback(cmd, dst)` | Copie l’état d’entraînement CyNNL (`kTrainStateBytes`) pour `VkNetwork::decodeTrainState` |
+| `setWeightsFrozen(frozen)` / `weightsFrozen()` | Inférence seule : `recordTrain` laisse intacts poids, EMA et état de l’optimiseur |
+| `deviceData(useEma)` / `deviceDataAddress()` / `deviceDataBuffer()` | Le bloc `NrcDeviceData` (sessions créées avec `deviceAddressBuffers`) |
+| `activeInferBackend()` / `activeTrainBackend()` | Moteurs d’exécution CyNNL utilisés (`cynnl::executionBackendName`) |
+| `allocatedDeviceMemoryBytes()` | Mémoire du périphérique occupée par la session et son réseau |
 | `readLastLoss(queue, pool)` | Lit la dernière perte sous forme de `Result<float>` ; synchrone |
 | `readTotalTrainSteps(queue, pool)` / `readTrainState(queue, pool)` | Lit le compteur d’étapes de l’optimiseur ou l’état d’entraînement CyNNL ; synchrone |
 | `recordLossReadback(cmd, dst)` | Copie la dernière perte dans `dst` sans attendre |
@@ -82,4 +89,4 @@ L’entrée canonique contient 16 flottants : position normalisée [0–2], dire
 
 Incluez `cynrc/core/math.hpp` pour la normalisation, l’étalement, la factorisation de radiance, l’assainissement et le compactage des entrées. Les noms Slang correspondants utilisent le préfixe `cynrc`, par exemple `normalizeScenePosition` / `cynrcNormalizePosition` et `updatePathSpread` / `cynrcUpdatePathSpread`.
 
-`import cynrc;` expose les structures partagées, indicateurs, fonctions d’ajout et de réservation, compactage des entrées et `cynrcEvalInlineFp16`. `import cynrc_coopvec;` ajoute `cynrcEvalInlineCoopVec`. Le [guide inline](doc:inline) décrit les poids et fonctions matérielles nécessaires.
+`import cynrc;` expose les structures partagées (dont `NrcDeviceData`), indicateurs, fonctions d’ajout et de réservation (tampons liés, ou `…At` par adresse de périphérique), compactage des entrées, `cynrcEvalInline` et `cynrcEvalInlineFp16`. `import cynrc_coopvec;` ajoute les surcharges CoopVec de `cynrcEvalInline` (même appel) et `cynrcEvalInlineCoopVec`. `cynrc/vk/shader_source.hpp` énumère les programmes de calcul et fournit `SpirvLibrary`. Le [guide inline](doc:inline) décrit les poids et fonctions matérielles nécessaires.

@@ -10,7 +10,7 @@ sourceRevision: 2
 
 ## CyNNL introuvable {#cynnl}
 
-Vérifiez que `CYNNL_DIR` contient le `CMakeLists.txt` de CyNNL, et non un dossier de binaires. Placez les dépôts sources côte à côte ou fournissez un chemin source absolu. CyNRC nécessite CyNNL 0.3.0 ou plus récent ; pour utiliser un paquet CyNNL installé, passez `-DCYNRC_USE_INSTALLED_CYNNL=ON` et faites pointer `CMAKE_PREFIX_PATH` vers lui. Relancez la configuration après avoir corrigé le chemin source.
+Vérifiez que `CYNNL_DIR` contient le `CMakeLists.txt` de CyNNL, et non un dossier de binaires. Placez les dépôts sources côte à côte ou fournissez un chemin source absolu. CyNRC nécessite CyNNL 0.4.0 ou plus récent ; pour utiliser un paquet CyNNL installé, passez `-DCYNRC_USE_INSTALLED_CYNNL=ON` et faites pointer `CMAKE_PREFIX_PATH` vers lui. Relancez la configuration après avoir corrigé le chemin source.
 
 ## Compilateur, Ninja ou Slang manquant {#tools}
 

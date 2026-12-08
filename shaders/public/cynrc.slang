@@ -3,6 +3,20 @@
 //
 // Public umbrella Slang module for CyNRC (Mode 1 helpers + Mode 2 inline evaluation):
 //   import cynrc;
+//   #if defined(CYVEYL_COOPVEC)      // or any define of the host's CoopVec variant
+//   import cynrc_coopvec;            // its cynrcEvalInline overloads take precedence
+//   #endif
+//
+// Conventions (the same as the C++ headers, see cynrc/vk/session.hpp):
+//   - Positions: any unit and frame, as long as every position of a frame (queries, training vertices)
+//     and the scene box of NrcSpaceParams use the same one. With camera-relative positions (Cyveyl's
+//     path hooks: centimetres relative to the camera), give the box relative to the camera too
+//     (aabbMin/aabbMax minus the camera position, every frame). The cache normalizes positions with that
+//     box: they are never assumed to be metres.
+//   - Directions: unit vectors in the same axes as the positions; viewDir (wo) points from the surface
+//     towards the previous vertex (the camera for a primary hit). No handedness or up axis is assumed.
+//   - Radiance: linear HDR in the renderer's own units; maxTrainRadiance is in those units.
+//   - Reflectance: diffuse / specular albedo in [0, 1] (linear), roughness in [0, 1].
 
 module cynrc;
 
@@ -97,6 +111,27 @@ public struct NrcTrainRecord {
     public uint vertexCount;
     public uint terminalVertex;
     public uint flags;
+};
+
+// Everything a host shader needs to reach a VkNrcSession through device addresses (v0.2): created with
+// VkNrcCreateInfo::deviceAddressBuffers, refreshed by VkNrcSession::recordBeginFrame and read at
+// VkNrcSession::deviceDataAddress() (e.g. through Cyveyl's PathHookContext::hostData). 336 bytes, the
+// same in scalar and std430 layout; mirrors cynrc::vk::NrcDeviceData.
+public struct NrcDeviceData {
+    public CynnlInlineEvalDesc desc;     // the cache network (EMA weights when enabled)
+    public NrcSpaceParams space;         // VkNrcSession::spaceParams() at the last recordBeginFrame
+    public uint maxQueries;
+    public uint maxTrainRecords;
+    public uint maxTrainVertices;
+    public uint flags;                   // reserved (0)
+    public CynnlInlineAddresses network; // network buffers for cynrcEvalInline
+    public uint64_t queries;             // NrcQuery[maxQueries]
+    public uint64_t queryCount;          // uint
+    public uint64_t trainRecords;        // NrcTrainRecord[maxTrainRecords]
+    public uint64_t trainRecordCount;    // uint
+    public uint64_t trainVertices;       // NrcTrainVertex[maxTrainVertices]
+    public uint64_t trainVertexCount;    // uint
+    public uint64_t reserved;            // 0
 };
 
 // ===========================================================================
@@ -300,7 +335,8 @@ public uint cynrcAppendTrainRecord(
 
 // ===========================================================================
 // 6. Mode 2 Inline Slang Evaluation (Universal FP16, works on any Vulkan 1.3 GPU)
-//    Directly callable inside RayGen, ClosestHit, Fragment, or Compute shaders!
+//    Directly callable inside RayGen, ClosestHit, Fragment, or Compute shaders. CyNRC 0.1 interface,
+//    kept: prefer cynrcEvalInline (section 7), which has a CoopVec twin with the same signature.
 //
 //    Built on CyNNL's inline contract (cynnl_inline_eval): `desc` is the CynnlInlineEvalDesc of
 //    VkNrcSession::inlineWeights(useEma).desc and the buffers are its network bindings, in the
@@ -325,19 +361,107 @@ public float3 cynrcEvalInlineFp16(
     ByteAddressBuffer gMlpFp16)
 {
     float inVec[CYNNL_MAX_HIDDEN];
-    float packed[CYNRC_INPUT_DIM];
-    cynrcPackInput(position, viewDir, normal, roughness, diffuseAlbedo, specularAlbedo, space, packed);
-    [unroll]
-    for (uint i = 0u; i < CYNRC_INPUT_DIM; ++i) {
-        inVec[i] = packed[i];
-    }
-
+    cynrcPackInlineInput(position, viewDir, normal, roughness, diffuseAlbedo, specularAlbedo, space, inVec);
     float outVec[CYNNL_MAX_HIDDEN];
     cynnlEvalInlineFp16(desc, 0u, gSlices, gGridLevels, gEncParamsFp16, gLayers, gMlpFp16, inVec, outVec);
+    return cynrcFinishPrediction(outVec, diffuseAlbedo, specularAlbedo, space);
+}
 
+// ===========================================================================
+// 7. One inline interface for both paths (v0.2)
+//    cynrcEvalInline(surface..., space, desc, net) has the same signature here and in cynrc_coopvec, so
+//    one host shader builds its FP16 and its CoopVec variant without changing its code. `net` is a
+//    CynnlInlineBuffers (bound buffers, VkNrcSession::inlineWeights) or a CynnlInlineAddresses (device
+//    addresses, NrcDeviceData::network). This module evaluates the FP16 path; cynrc_coopvec evaluates
+//    the CoopVec path when the network's CoopVec buffers are ready
+//    (CYNNL_INLINE_FLAG_COOPVEC_READY), the FP16 path otherwise. Returns the remodulated radiance.
+// ===========================================================================
+public void cynrcPackInlineInput(
+    float3 position,
+    float3 viewDir,
+    float3 normal,
+    float roughness,
+    float3 diffuseAlbedo,
+    float3 specularAlbedo,
+    NrcSpaceParams space,
+    out float inVec[CYNNL_MAX_HIDDEN])
+{
+    float packed[CYNRC_INPUT_DIM];
+    cynrcPackInput(position, viewDir, normal, roughness, diffuseAlbedo, specularAlbedo, space, packed);
+    for (uint i = 0u; i < CYNNL_MAX_HIDDEN; ++i) {
+        inVec[i] = (i < CYNRC_INPUT_DIM) ? packed[i] : 0.0;
+    }
+}
+
+// Network output -> sanitized, clamped, remodulated radiance (the epilogue of every CyNRC query path).
+public float3 cynrcFinishPrediction(float outVec[CYNNL_MAX_HIDDEN], float3 diffuseAlbedo, float3 specularAlbedo,
+                                    NrcSpaceParams space)
+{
     float3 pred = cynrcSanitizeAndClamp(float3(outVec[0], outVec[1], outVec[2]), space.maxTrainRadiance);
     bool factorize = (space.radiometryFlags & CYNRC_SPACE_FLAG_FACTORIZE) != 0u;
     return cynrcRemodulateRadiance(pred, diffuseAlbedo, specularAlbedo, space.demodEpsilon, factorize);
+}
+
+public float3 cynrcEvalInline<TNet : ICynnlInlineNetwork>(
+    float3 position,
+    float3 viewDir,
+    float3 normal,
+    float roughness,
+    float3 diffuseAlbedo,
+    float3 specularAlbedo,
+    NrcSpaceParams space,
+    CynnlInlineEvalDesc desc,
+    TNet net)
+{
+    float inVec[CYNNL_MAX_HIDDEN];
+    cynrcPackInlineInput(position, viewDir, normal, roughness, diffuseAlbedo, specularAlbedo, space, inVec);
+    float outVec[CYNNL_MAX_HIDDEN];
+    cynnlEvalInline(desc, 0u, net, inVec, outVec);
+    return cynrcFinishPrediction(outVec, diffuseAlbedo, specularAlbedo, space);
+}
+
+// ===========================================================================
+// 8. Mode 1 helpers through device addresses (v0.2): the same rules as cynrcAppendQuery,
+//    cynrcReserveTrainVertices and cynrcAppendTrainRecord, on the buffers of an NrcDeviceData.
+// ===========================================================================
+public NrcDeviceData cynrcLoadDeviceData(uint64_t address) {
+    return *((NrcDeviceData*)address);
+}
+
+public uint cynrcAppendQueryAt(NrcDeviceData d, NrcQuery q) {
+    uint idx = 0u;
+    InterlockedAdd(*((uint*)d.queryCount), 1u, idx);
+    if (idx < d.maxQueries) {
+        ((NrcQuery*)d.queries)[idx] = q;
+        return idx;
+    }
+    return CYNRC_INVALID_INDEX;
+}
+
+public uint cynrcReserveTrainVerticesAt(NrcDeviceData d, uint count) {
+    uint base = 0u;
+    InterlockedAdd(*((uint*)d.trainVertexCount), count, base);
+    if (base + count <= d.maxTrainVertices) {
+        return base;
+    }
+    return CYNRC_INVALID_INDEX;
+}
+
+// Writes vertex `index` of a range returned by cynrcReserveTrainVerticesAt.
+public void cynrcWriteTrainVertexAt(NrcDeviceData d, uint index, NrcTrainVertex v) {
+    if (index < d.maxTrainVertices) {
+        ((NrcTrainVertex*)d.trainVertices)[index] = v;
+    }
+}
+
+public uint cynrcAppendTrainRecordAt(NrcDeviceData d, NrcTrainRecord rec) {
+    uint idx = 0u;
+    InterlockedAdd(*((uint*)d.trainRecordCount), 1u, idx);
+    if (idx < d.maxTrainRecords) {
+        ((NrcTrainRecord*)d.trainRecords)[idx] = rec;
+        return idx;
+    }
+    return CYNRC_INVALID_INDEX;
 }
 
 // Deterministic integer hash (seeds the RNG of the GPU Cornell path tracer)

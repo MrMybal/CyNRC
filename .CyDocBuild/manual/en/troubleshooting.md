@@ -10,7 +10,7 @@ revision: 2
 
 ## CyNNL not found {#cynnl}
 
-Check that `CYNNL_DIR` contains CyNNL’s `CMakeLists.txt`, not a binary directory. Place source checkouts side by side or provide an absolute source path. CyNRC needs CyNNL 0.3.0 or later; to use an installed CyNNL package instead, pass `-DCYNRC_USE_INSTALLED_CYNNL=ON` and point `CMAKE_PREFIX_PATH` at it. Reconfigure after correcting the source path.
+Check that `CYNNL_DIR` contains CyNNL’s `CMakeLists.txt`, not a binary directory. Place source checkouts side by side or provide an absolute source path. CyNRC needs CyNNL 0.4.0 or later; to use an installed CyNNL package instead, pass `-DCYNRC_USE_INSTALLED_CYNNL=ON` and point `CMAKE_PREFIX_PATH` at it. Reconfigure after correcting the source path.
 
 ## Compiler, Ninja or Slang missing {#tools}
 

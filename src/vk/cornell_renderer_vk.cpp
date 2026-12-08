@@ -3,9 +3,7 @@
 
 #include "cynrc/vk/cornell_renderer.hpp"
 
-#include "cornell_gbuffer_spv.hpp"
-#include "cornell_pathtrace_nrc_spv.hpp"
-#include "cornell_pathtrace_ref_spv.hpp"
+#include "cynrc_cornell_spirv.hpp" // generated from cornell_programs.inc (always embedded)
 
 #include "cynnl/vk/compute_kernel.hpp"
 
@@ -157,9 +155,9 @@ Result<VkCornellRenderer> VkCornellRenderer::create(const cynnl::vk::VkContext& 
         dst = std::move(k.value());
         return Status::success();
     };
-    if (auto s = mk(impl->kRef, shaders::getCornellPathtraceRefSpv(), "mainCornellReference", 1u); !s.ok()) return s;
-    if (auto s = mk(impl->kNrc, shaders::getCornellPathtraceNrcSpv(), "mainCornellPathTraceNrc", 7u); !s.ok()) return s;
-    if (auto s = mk(impl->kGbuf, shaders::getCornellGbufferSpv(), "mainCornellGBuffer", 5u); !s.ok()) return s;
+    if (auto s = mk(impl->kRef, shaders::getCynrcCornellPathtraceRefSpv(), "mainCornellReference", 1u); !s.ok()) return s;
+    if (auto s = mk(impl->kNrc, shaders::getCynrcCornellPathtraceNrcSpv(), "mainCornellPathTraceNrc", 7u); !s.ok()) return s;
+    if (auto s = mk(impl->kGbuf, shaders::getCynrcCornellGbufferSpv(), "mainCornellGBuffer", 5u); !s.ok()) return s;
 
     const VkDeviceSize imgBytes = static_cast<VkDeviceSize>(impl->pixelCount) * 4u * sizeof(float);
     constexpr VkBufferUsageFlags kStorage =

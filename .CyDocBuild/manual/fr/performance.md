@@ -58,4 +58,4 @@ Ces valeurs correspondent à la scène d’exemple et à ses paramètres d’éc
 
 ## Mémoire et choix du backend {#memory}
 
-Adaptez les capacités des requêtes et du raster à l’usage réel : avec l’inférence fusionnée de CyNNL 0.3, ce sont elles, et non des tampons temporaires d’inférence, qui fixent le coût mémoire. En GI raster, réduire la résolution des requêtes économise généralement plus d’inférence qu’optimiser les petites passes de compactage et de composition. Les shaders inline lisent les tampons d’entraînement vivants : ils n’ajoutent aucun coût de synchronisation au-delà d’une barrière après l’entraînement.
+Adaptez les capacités des requêtes et du raster à l’usage réel : avec l’inférence fusionnée de CyNNL, ce sont elles, et non des tampons temporaires d’inférence, qui fixent le coût mémoire. En GI raster, réduire la résolution des requêtes économise généralement plus d’inférence qu’optimiser les petites passes de compactage et de composition. Les shaders inline lisent les tampons d’entraînement vivants : ils n’ajoutent aucun coût de synchronisation au-delà d’une barrière après l’entraînement.

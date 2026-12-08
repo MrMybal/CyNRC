@@ -40,7 +40,7 @@ cmake --build --preset vk-release
 ctest --preset vk-release --output-on-failure
 ```
 
-This also builds `cynrc_vk`, GPU tests and `cynrc-bench`. CyNNL 0.3 is built as a subproject in the same build tree. To use an installed CyNNL package instead, add `-DCYNRC_USE_INSTALLED_CYNNL=ON` at configuration time.
+This also builds `cynrc_vk`, GPU tests and `cynrc-bench`. CyNNL 0.4 is built as a subproject in the same build tree. To use an installed CyNNL package instead, add `-DCYNRC_USE_INSTALLED_CYNNL=ON` at configuration time.
 
 ## Render the example {#render}
 

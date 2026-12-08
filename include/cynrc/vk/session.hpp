@@ -1,5 +1,30 @@
 // Copyright (c) 2026 CyNRC Contributors
 // SPDX-License-Identifier: MIT
+//
+// Vulkan Neural Radiance Cache session (cynrc_vk), built on one cynnl::vk::VkNetwork.
+//
+// Conventions of the GPU inputs and outputs (the same in the CPU session and in the Slang modules):
+//
+//   Positions. Any unit and frame: CyNRC maps them into the cache through the scene box of NrcConfig
+//   (NrcSpaceParams::aabbMin / aabbMax, SpaceMappingMode) and never assumes metres. Every position of
+//   one frame (queries, training vertices, raster G-buffer, RasterGiInputs::cameraPos) and the box must
+//   be in the same frame. A renderer that works in camera-relative coordinates (Cyveyl's path hooks:
+//   centimetres, camera at the origin) gives the box relative to the camera too, every frame
+//   (setSpaceParams with aabbMin / aabbMax minus the camera position, before recordBeginFrame), so a
+//   world point keeps its cache cell when the camera moves. Cyngine's axes (X forward, Y right, Z up)
+//   need no conversion: no axis is special.
+//   Directions. Unit vectors in the axes of the positions; viewDir (wo) points from the surface towards
+//   the previous path vertex (the camera for a primary hit); normals face the side the ray came from.
+//   No handedness or up axis is assumed.
+//   Radiance. Linear HDR in the renderer's own units (what its path tracer accumulates); outputs are in
+//   the same units. maxTrainRadiance (NrcConfig) clamps targets and predictions in those units.
+//   Reflectance. Linear diffuse / specular albedo in [0, 1], roughness in [0, 1].
+//   Resolution. Queries and training records are counts of path vertices, not pixels; raster GI reads
+//   W x H G-buffers row-major (top row first) and queries them at Full, Half or Quarter resolution.
+//
+// Nothing here submits work or waits on a queue except the functions marked "synchronous" (outside the
+// frame: tools, tests, loading). Every per-frame operation has a record* form recorded into the host's
+// command buffer. CyNRC creates no thread and no VkInstance / VkDevice / VkQueue.
 
 #pragma once
 
@@ -8,11 +33,13 @@
 #include "cynnl/vk/inline_eval.hpp"
 #include "cynnl/vk/network.hpp"
 #include "cynnl/vk/profiler.hpp"
+#include "cynnl/vk/shader_source.hpp"
 #include "cynrc/core/config.hpp"
 #include "cynrc/core/cpu_session.hpp"
 #include "cynrc/core/records.hpp"
 #include "cynrc/core/types.hpp"
 
+#include <cstddef>
 #include <cstdint>
 #include <memory>
 
@@ -39,20 +66,35 @@ struct VkNrcCreateInfo {
     // completed. Only matters without VK_KHR_push_descriptor.
     uint32_t maxFramesInFlight = 0u;
     // Pipeline cache for the session's kernels and its CyNNL network (VK_NULL_HANDLE = the
-    // ExternalVkContext::pipelineCache of the context).
+    // ExternalVkContext::pipelineCache of the context). Without a cache the CoopVec kernels take minutes
+    // to compile on some drivers: keep one between runs and create sessions while loading.
     VkPipelineCache pipelineCache = VK_NULL_HANDLE;
+
+    // v0.2: where the session's SPIR-V comes from (shader_source.hpp). nullptr: the context's
+    // ExternalVkContext::shaderSource, then the embedded SPIR-V. Read during create() only.
+    const cynnl::vk::IShaderBinarySource* shaderSource = nullptr;
+    // v0.2: create the buffers a host shader reaches through device addresses (the network's inline
+    // buffers, queries, training records and vertices, their counters, and the NrcDeviceData block) with
+    // VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT: deviceData(), deviceDataAddress(). Needs
+    // bufferDeviceAddress and shaderInt64 (cynnl::vk::HardwareCapabilities).
+    bool deviceAddressBuffers = false;
+    // v0.2: sum the training loss and MLP gradients in a fixed order (CyNNL deterministicReductions):
+    // identical frames give bit-identical weights on one device. Costs one buffer of about
+    // 64 x MLP parameters x 4 bytes and two small dispatches per step. The hash-grid encoding still
+    // accumulates its gradients with atomics; use setWeightsFrozen for fully reproducible images.
+    bool deterministicTraining = false;
 };
 
 struct RasterGiInputs {
-    cynnl::vk::BufferSlice gbufferPosRough;     // float4[W*H] : xyz = worldPos, w = roughness
+    cynnl::vk::BufferSlice gbufferPosRough;     // float4[W*H] : xyz = position, w = roughness
     cynnl::vk::BufferSlice gbufferNormalValid;  // float4[W*H] : xyz = normal,   w = validMask (>0)
-    cynnl::vk::BufferSlice gbufferDiffuseDepth; // float4[W*H] : xyz = kd,       w = linearDepth
+    cynnl::vk::BufferSlice gbufferDiffuseDepth; // float4[W*H] : xyz = kd,       w = linearDepth (> 0, any unit)
     cynnl::vk::BufferSlice gbufferSpecular;     // float4[W*H] : xyz = ks,       w = unused
-    Vec3 cameraPos{0.0f, 0.0f, 0.0f};
+    Vec3 cameraPos{0.0f, 0.0f, 0.0f};           // in the frame of the positions (0 when camera-relative)
     uint32_t width = 0u;
     uint32_t height = 0u;
     RasterGiResolution resolution = RasterGiResolution::Full;
-    float bilateralDepthSigma = 0.05f;
+    float bilateralDepthSigma = 0.05f;          // relative depth difference (unitless)
     float bilateralNormalPower = 32.0f;
 };
 
@@ -69,6 +111,28 @@ struct InlineWeightBuffers {
     bool coopVecLive = false;                // CoopVec buffers follow training (cynrcEvalInlineCoopVec usable)
     bool valid = false;
 };
+
+// Mirror of the Slang struct NrcDeviceData (cynrc.slang): everything a host shader needs to reach the
+// session through device addresses. 336 bytes (16-byte aligned), the same in scalar and std430 layout.
+struct NrcDeviceData {
+    cynnl::vk::InlineEvalDesc desc;          // the cache network (EMA weights when enabled)
+    NrcSpaceParams space;                    // spaceParams() when the block was written
+    uint32_t maxQueries = 0u;
+    uint32_t maxTrainRecords = 0u;
+    uint32_t maxTrainVertices = 0u;
+    uint32_t flags = 0u;                     // reserved (0)
+    cynnl::vk::InlineInferAddresses network; // network buffers for cynrcEvalInline
+    VkDeviceAddress queries = 0u;            // NrcQuery[maxQueries]
+    VkDeviceAddress queryCount = 0u;         // uint32_t
+    VkDeviceAddress trainRecords = 0u;       // NrcTrainRecord[maxTrainRecords]
+    VkDeviceAddress trainRecordCount = 0u;   // uint32_t
+    VkDeviceAddress trainVertices = 0u;      // NrcTrainVertex[maxTrainVertices]
+    VkDeviceAddress trainVertexCount = 0u;   // uint32_t
+    uint64_t reserved = 0u;                  // 0; pads to the 16-byte alignment of NrcSpaceParams
+};
+static_assert(sizeof(NrcDeviceData) == 336, "NrcDeviceData must match the Slang struct (336 bytes)");
+static_assert(offsetof(NrcDeviceData, network) == 192 && offsetof(NrcDeviceData, queries) == 280,
+              "NrcDeviceData offsets must match the Slang struct");
 
 // Non-owning Vulkan 1.3 Neural Radiance Cache session built on cynnl::vk::VkNetwork.
 class VkNrcSession {
@@ -90,7 +154,9 @@ public:
     // used `frameSlot` has completed (forwards to the CyNNL network, gather kernel and descriptor arena).
     void beginFrame(uint32_t frameSlot) noexcept;
 
-    // Resets GPU atomic counters (queryCount, trainRecordCount, trainVertexCount) to 0.
+    // Resets GPU atomic counters (queryCount, trainRecordCount, trainVertexCount) to 0 and, with
+    // deviceAddressBuffers, writes the NrcDeviceData block (current spaceParams()). Ends with a
+    // transfer -> all-commands barrier, so host shaders of every stage see both.
     void recordBeginFrame(VkCommandBuffer cmd);
 
     // Buffers populated by the host engine's Path Tracer / RayGen using cynrc.slang helpers
@@ -129,7 +195,8 @@ public:
     //    Writes 4 timestamps at [tsBase .. tsBase+3] if profiler != nullptr.
     //    recordTrain bootstraps once the cache has applied config().bootstrapMinTrainSteps optimizer
     //    steps (decided on the GPU from the CyNNL train state); recordResolveTrainingOnly bootstraps
-    //    whenever allowBootstrap is true.
+    //    whenever allowBootstrap is true. While the weights are frozen, recordTrain records only its
+    //    timestamps.
     // -----------------------------------------------------------------------
     Status recordResolveTrainingOnly(VkCommandBuffer cmd,
                                      bool allowBootstrap,
@@ -140,6 +207,13 @@ public:
                        uint32_t stepsOverride = 0u,
                        cynnl::vk::VkTimestampProfiler* profiler = nullptr,
                        uint32_t tsBaseIdx = 0u);
+
+    // v0.2 determinism: while frozen, recordTrain records no work and changes nothing (weights, EMA,
+    // optimizer moments, train state, frame index), so every query returns the same radiance frame after
+    // frame: the "inference only" mode an engine needs to compare images with a reference. Uploads and
+    // resets still apply. Takes effect for command buffers recorded afterwards.
+    void setWeightsFrozen(bool frozen) noexcept;
+    [[nodiscard]] bool weightsFrozen() const noexcept;
 
     // -----------------------------------------------------------------------
     // 4. Mode 2 — Inline Slang (`import cynrc;` / `import cynrc_coopvec;`)
@@ -155,6 +229,16 @@ public:
                             bool preferCoopVec = false,
                             bool useEma = true);
 
+    // v0.2: the session through device addresses (VkNrcCreateInfo::deviceAddressBuffers; fails
+    // otherwise). deviceData(useEma) is the block for push constants or the host's own buffers;
+    // deviceDataAddress() is the address of the session's copy (EMA weights when enabled), rewritten
+    // by every recordBeginFrame: give it to Cyveyl (Renderer::setPathHookData, or inside the host's own
+    // block) and read it with cynrcLoadDeviceData.
+    [[nodiscard]] Result<NrcDeviceData> deviceData(bool useEma = true) const;
+    [[nodiscard]] VkDeviceAddress deviceDataAddress() const noexcept; // 0 without deviceAddressBuffers
+    [[nodiscard]] cynnl::vk::BufferSlice deviceDataBuffer() const noexcept;
+    [[nodiscard]] bool deviceAddressBuffersEnabled() const noexcept;
+
     // -----------------------------------------------------------------------
     // 5. Mode 3 — Raster GI (G-Buffer Full / Half / Quarter + Edge-Aware Bilateral Upsample)
     //    Writes 4 timestamps at [tsBase .. tsBase+3] if profiler != nullptr.
@@ -167,20 +251,40 @@ public:
                           uint32_t tsBaseIdx = 0u);
 
     // -----------------------------------------------------------------------
-    // 6. Synchronization, Dynamic Space Update & Cache Reset
+    // 6. Transfers, reset and state (v0.2 record* forms: nothing submitted, nothing waited on)
+    //    Staging ranges are owned by the host (cynnl::vk::StagingRange: HOST_VISIBLE, TRANSFER_SRC for
+    //    uploads / TRANSFER_DST for downloads). CyNNL writes an upload range while recording: it must not
+    //    be in use by the GPU then, and stays untouched by the host until the work completed.
     // -----------------------------------------------------------------------
+    [[nodiscard]] uint64_t uploadStagingBytes() const noexcept;   // recordUploadFromCpu, recordResetCache
+    [[nodiscard]] uint64_t downloadStagingBytes() const noexcept; // recordDownloadToCpu
+
+    // Weights, EMA, optimizer moments and step counters of `cpu` (the GPU train state follows the CPU
+    // optimizer state). The space parameters and frame index of `cpu` apply at once on the host.
+    Status recordUploadFromCpu(VkCommandBuffer cmd, const CpuNrcSession& cpu, const cynnl::vk::StagingRange& staging);
+    // Copies the network into `staging`; once the submission completed, applyDownloadToCpu.
+    Status recordDownloadToCpu(VkCommandBuffer cmd, cynnl::vk::BufferSlice staging) const;
+    Status applyDownloadToCpu(const void* stagingData, uint64_t bytes, CpuNrcSession& cpu) const;
+    // Re-initializes the cache network exactly like a fresh session with `newSeed` (0 = keep the seed of
+    // the configuration): the known state an engine restarts from before comparing images. The frame
+    // index restarts at 0 on the host.
+    Status recordResetCache(VkCommandBuffer cmd, const cynnl::vk::StagingRange& staging, uint64_t newSeed = 0ull);
+    // Copies the train state (cynnl::vk::VkNetwork::kTrainStateBytes) into `dst`; decode it with
+    // cynnl::vk::VkNetwork::decodeTrainState once the submission completed.
+    Status recordTrainStateReadback(VkCommandBuffer cmd, cynnl::vk::BufferSlice dst) const;
+    // Non-blocking: copies the last loss (4 bytes, float) into `dst` (barriers included).
+    Status recordLossReadback(VkCommandBuffer cmd, cynnl::vk::BufferSlice dst) const;
+
+    // Synchronous forms (submit + wait on `queue`): loading, tools and tests, never inside a frame.
     Status uploadFromCpu(VkQueue queue, VkCommandPool pool, const CpuNrcSession& cpu);
     Status downloadToCpu(VkQueue queue, VkCommandPool pool, CpuNrcSession& cpu) const;
-    // Re-initializes the cache network on the GPU exactly like a fresh session (CyNNL reinitialize).
     Status resetCache(VkQueue queue, VkCommandPool pool, uint64_t newSeed = 0ull);
-    // Synchronous readbacks (submit + wait): avoid them inside the frame loop.
     Result<float> readLastLoss(VkQueue queue, VkCommandPool pool) const;
     // Optimizer steps applied by the cache (GPU counter: empty or non-finite steps are not counted).
     Result<uint64_t> readTotalTrainSteps(VkQueue queue, VkCommandPool pool) const;
     Result<cynnl::vk::VkNetwork::TrainState> readTrainState(VkQueue queue, VkCommandPool pool) const;
-    // Non-blocking: copies the last loss (4 bytes, float) into `dst` (barriers included).
-    Status recordLossReadback(VkCommandBuffer cmd, cynnl::vk::BufferSlice dst) const;
 
+    // Applies to the command buffers recorded afterwards (recordBeginFrame rewrites NrcDeviceData).
     void setSpaceParams(const NrcSpaceParams& params) noexcept;
 
     // Inspection
@@ -191,6 +295,11 @@ public:
     // True when recordInlineEval(preferCoopVec) / cynrcEvalInlineCoopVec can run: VK_NV_cooperative_vector,
     // a configuration the CoopVec evaluator accepts, and CoopVec buffers that follow training.
     [[nodiscard]] bool supportsInlineCoopVec() const noexcept;
+    // The CyNNL backends the cache network runs on, for the host's logs (cynnl::executionBackendName).
+    [[nodiscard]] cynnl::ExecutionBackend activeInferBackend() const noexcept;
+    [[nodiscard]] cynnl::ExecutionBackend activeTrainBackend() const noexcept;
+    // DEVICE_LOCAL memory of the session: its own buffers plus the CyNNL network's.
+    [[nodiscard]] uint64_t allocatedDeviceMemoryBytes() const noexcept;
 
 private:
     struct Impl;

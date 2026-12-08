@@ -40,7 +40,7 @@ cmake --build --preset vk-release
 ctest --preset vk-release --output-on-failure
 ```
 
-Cette configuration compile aussi `cynrc_vk`, les tests GPU et `cynrc-bench`. CyNNL 0.3 est compilé comme sous-projet dans le même arbre de compilation. Pour utiliser un paquet CyNNL installé, ajoutez `-DCYNRC_USE_INSTALLED_CYNNL=ON` lors de la configuration.
+Cette configuration compile aussi `cynrc_vk`, les tests GPU et `cynrc-bench`. CyNNL 0.4 est compilé comme sous-projet dans le même arbre de compilation. Pour utiliser un paquet CyNNL installé, ajoutez `-DCYNRC_USE_INSTALLED_CYNNL=ON` lors de la configuration.
 
 ## Rendre l’exemple {#render}
 

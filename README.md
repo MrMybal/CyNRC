@@ -10,7 +10,7 @@
     </td>
     <td width="300" align="right" valign="top">
       <p><sub>Library license</sub><br><a href="LICENSE"><strong>MIT</strong></a></p>
-      <p><sub>Version</sub><br><a href="VERSION.md"><strong>CyNRC 0.1.0</strong></a><br><strong>Source distribution</strong></p>
+      <p><sub>Version</sub><br><a href="VERSION.md"><strong>CyNRC 0.2.0</strong></a><br><strong>Source distribution</strong></p>
       <p><a href="https://github.com/MrMybal/CyNRC/archive/refs/heads/main.zip">Download sources</a><br><sub>C++20 · Vulkan 1.3 optional</sub></p>
     </td>
   </tr>
@@ -20,7 +20,7 @@
 
 An engine-agnostic neural radiance caching library for rendering developers. CyNRC learns dynamic multi-bounce illumination online and offers CPU reference sessions, Vulkan wavefront queries, inline Slang evaluation and raster GI. It builds on [CyNNL](https://github.com/MrMybal/CyNNL) for neural encodings, MLPs, optimization and EMA.
 
-> **Source distribution · 0.1.0**
+> **Source distribution · 0.2.0**
 >
 > Build the library and examples from source. Read the [version notes and current limitations](VERSION.md). The offline manual uses **CyDoc 0.2.0**, separately from the CyNRC library version.
 
@@ -53,7 +53,7 @@ This is a C++ library with source-built examples. Download or clone the full rep
 
 ## Source, build and required libraries
 
-Use a C++20 compiler, **CMake 3.23+**, **Ninja** and a sibling **CyNNL** checkout. The GPU build additionally requires a Vulkan 1.3 driver; Slang is detected or downloaded by CMake. On Windows, use a Visual Studio developer shell.
+Use a C++20 compiler, **CMake 3.23+**, **Ninja** and a sibling **CyNNL** checkout. The GPU build additionally requires a Vulkan 1.3 driver and slangc 2026.23.1 (pass `-DCYNNL_SLANGC_PATH=...`, or let CyNNL's CMake detect or download it). On Windows, use a Visual Studio developer shell.
 
 ```sh
 git clone https://github.com/MrMybal/CyNNL.git
@@ -77,7 +77,7 @@ ctest --preset vk-release --output-on-failure
 ./build/vk-release/bench/cynrc-bench --only-bench
 ```
 
-On Windows, use `build/vk-release/bench/cynrc-bench.exe`. CyNRC requires CyNNL 0.3.0 or later; to use an installed CyNNL package instead of the sibling checkout, pass `-DCYNRC_USE_INSTALLED_CYNNL=ON`. Set `CYNRC_VK_DEVICE` to a device-name substring for the example and GPU tests; `CYNNL_VK_VALIDATION=1` enables the Khronos validation layer and `CYNNL_VK_DISABLE=push,coopvec,coopmat` exercises the fallbacks. Override the shader compiler with `-DCYNNL_SLANGC_PATH=...` when needed.
+On Windows, use `build/vk-release/bench/cynrc-bench.exe`. CyNRC requires CyNNL 0.4.0 or later; to use an installed CyNNL package instead of the sibling checkout, pass `-DCYNRC_USE_INSTALLED_CYNNL=ON`. Set `CYNRC_VK_DEVICE` to a device-name substring for the example and GPU tests; `CYNNL_VK_VALIDATION=1` enables the Khronos validation layer and `CYNNL_VK_DISABLE=push,coopvec,coopmat` exercises the fallbacks; `CYNRC_VK_FORCE_COMMON=1` runs the GPU tests on the forced common path and `CYNRC_VK_SPIRV_FROM_DIR=1` loads CyNRC's programs from the build's SPIR-V files. `-DCYNRC_EMBED_SPIRV=OFF` builds `cynrc_vk` without embedded SPIR-V: the host gives the programs ([build manifest](docs/BuildManifest.md)). `python scripts/validate_cyngine.py` builds and tests with Cyngine's toolchain and tiers. Override the shader compiler with `-DCYNNL_SLANGC_PATH=...` when needed.
 
 </details>
 

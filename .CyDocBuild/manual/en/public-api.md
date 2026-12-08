@@ -5,7 +5,7 @@ description: Public headers, core session operations, Vulkan recording and share
 section: Reference
 kind: api
 order: 20
-revision: 2
+revision: 3
 ---
 
 ## CPU session {#cpu}
@@ -59,6 +59,13 @@ Include `cynrc/vk/session.hpp`. `VkNrcSession::create(const VkContext&, const Vk
 | `recordRasterGi(cmd, gbuf, indirectGiOut, useEma, profiler, tsBaseIdx)` | Resolves G-buffer inputs and reconstructs raster GI |
 | `uploadFromCpu(queue, pool, cpu)` / `downloadToCpu(queue, pool, cpu)` | Transfers compatible session network state |
 | `resetCache(queue, pool, newSeed)` | Reinitializes GPU cache state |
+| `recordUploadFromCpu(cmd, cpu, staging)` / `recordDownloadToCpu(cmd, staging)` + `applyDownloadToCpu(data, bytes, cpu)` | The same transfers, recorded: no queue, no wait (`uploadStagingBytes()`, `downloadStagingBytes()`) |
+| `recordResetCache(cmd, staging, seed)` | Recorded reinitialization: the weights of a fresh session with `seed` |
+| `recordTrainStateReadback(cmd, dst)` | Copies the CyNNL train state (`kTrainStateBytes`) for `VkNetwork::decodeTrainState` |
+| `setWeightsFrozen(frozen)` / `weightsFrozen()` | Inference only: `recordTrain` leaves weights, EMA and optimizer state untouched |
+| `deviceData(useEma)` / `deviceDataAddress()` / `deviceDataBuffer()` | The `NrcDeviceData` block (sessions created with `deviceAddressBuffers`) |
+| `activeInferBackend()` / `activeTrainBackend()` | CyNNL backends in use (`cynnl::executionBackendName`) |
+| `allocatedDeviceMemoryBytes()` | Device memory held by the session and its network |
 | `readLastLoss(queue, pool)` | Reads the last loss as `Result<float>`; synchronous |
 | `readTotalTrainSteps(queue, pool)` / `readTrainState(queue, pool)` | Reads the optimizer step counter or the CyNNL train state; synchronous |
 | `recordLossReadback(cmd, dst)` | Copies the last loss into `dst` without waiting |
@@ -82,4 +89,4 @@ Canonical input contains 16 floats: normalized position [0–2], view direction 
 
 Include `cynrc/core/math.hpp` for normalization, spread, radiance factorization, sanitization and input packing. Matching Slang names use the `cynrc` prefix, for example `normalizeScenePosition` / `cynrcNormalizePosition` and `updatePathSpread` / `cynrcUpdatePathSpread`.
 
-`import cynrc;` exports shared structures, flags, append/reservation helpers, input packing and `cynrcEvalInlineFp16`. `import cynrc_coopvec;` adds `cynrcEvalInlineCoopVec`. See the [inline guide](doc:inline) for weights and feature requirements.
+`import cynrc;` exports shared structures (`NrcDeviceData` included), flags, append/reservation helpers (bound buffers or `…At` by device address), input packing, `cynrcEvalInline` and `cynrcEvalInlineFp16`. `import cynrc_coopvec;` adds the CoopVec overloads of `cynrcEvalInline` (same call) and `cynrcEvalInlineCoopVec`. `cynrc/vk/shader_source.hpp` lists the compute programs and provides `SpirvLibrary`. See the [inline guide](doc:inline) for weights and feature requirements.

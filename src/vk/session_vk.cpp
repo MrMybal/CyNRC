@@ -3,18 +3,10 @@
 
 #include "cynrc/vk/session.hpp"
 
+#include "cynnl/core/host_allocator.hpp"
 #include "cynnl/vk/compute_kernel.hpp"
 #include "cynnl/vk/gather_kernel.hpp"
-
-#include "composite_queries_spv.hpp"
-#include "inline_eval_coopvec_spv.hpp"
-#include "inline_eval_fp16_spv.hpp"
-#include "nrc_indirect_dispatch_spv.hpp"
-#include "prepare_bootstrap_spv.hpp"
-#include "prepare_queries_spv.hpp"
-#include "raster_gi_query_spv.hpp"
-#include "raster_gi_upsample_spv.hpp"
-#include "resolve_training_spv.hpp"
+#include "cynrc/vk/shader_source.hpp"
 
 #include <algorithm>
 #include <array>
@@ -116,25 +108,55 @@ struct InlineEvalPC {
 };
 static_assert(sizeof(InlineEvalPC) == 64);
 
+// shaders/kernels/inline_eval.slang: queries, descriptor, 8 network buffers, output.
+constexpr uint32_t kInlineEvalBuffers = 11u;
+
 // Indirect dispatch slots in indirectCmdBuf (16 bytes each).
 constexpr uint32_t kSlotQueries = 0u;
 constexpr uint32_t kSlotTrainRecords = 16u;
 
+// SPIR-V of a CyNRC program: VkNrcCreateInfo::shaderSource, then ExternalVkContext::shaderSource,
+// then the embedded copy (see cynrc/vk/shader_source.hpp).
+std::span<const uint32_t> findProgram(const cynnl::vk::IShaderBinarySource* own,
+                                      const cynnl::vk::IShaderBinarySource* fromContext, std::string_view name) {
+    if (own != nullptr) {
+        if (auto w = own->spirv(name); !w.empty()) return w;
+    }
+    if (fromContext != nullptr) {
+        if (auto w = fromContext->spirv(name); !w.empty()) return w;
+    }
+    return embeddedSpirv(name);
+}
+
 Result<ComputeKernel> makeKernel(const cynnl::vk::VkContext& ctx,
-                                 std::span<const uint32_t> spv,
-                                 const char* entry,
+                                 const cynnl::vk::IShaderBinarySource* source,
+                                 const char* program,
                                  uint32_t storageBuffers,
                                  uint32_t pushConstantBytes,
                                  VkPipelineCache cache) {
+    const SpirvProgramInfo* info = findSpirvProgram(program);
+    if (info == nullptr) {
+        return Status::error(StatusCode::InvalidArgument, std::string("CyNRC: unknown program ") + program);
+    }
+    const std::span<const uint32_t> spv = findProgram(source, ctx.shaderSource(), program);
+    if (spv.empty()) {
+        return Status::error(StatusCode::Unsupported,
+                             std::string("CyNRC: no SPIR-V for program ") + program +
+                                 " (built without embedded SPIR-V: give it through VkNrcCreateInfo::shaderSource "
+                                 "or ExternalVkContext::shaderSource)");
+    }
+    if (Status st = cynnl::vk::validateSpirv(spv, program); !st.ok()) {
+        return st;
+    }
     cynnl::vk::ComputeKernelDesc d{};
     d.spirv = spv;
-    d.entryPoint = entry;
+    d.entryPoint = info->entryPoint;
     d.storageBufferCount = storageBuffers;
     d.pushConstantBytes = pushConstantBytes;
     d.pipelineCache = cache;
     auto k = ComputeKernel::create(ctx, d);
     if (!k.ok()) {
-        return Status::error(k.status().code, std::string("CyNRC: kernel ") + entry + ": " + k.status().message);
+        return Status::error(k.status().code, std::string("CyNRC: program ") + program + ": " + k.status().message);
     }
     return k;
 }
@@ -144,7 +166,8 @@ Result<ComputeKernel> makeKernel(const cynnl::vk::VkContext& ctx,
 // ===========================================================================
 // VkNrcSession::Impl
 // ===========================================================================
-struct VkNrcSession::Impl {
+// Long-lived CPU memory of the session: through CyNNL's host allocator (cynnl::setHostAllocator).
+struct VkNrcSession::Impl : cynnl::HostAllocated {
     NrcSpaceParams space{};
     cynnl::vk::VkContext ctx;
     NrcConfig cfg{};
@@ -159,6 +182,8 @@ struct VkNrcSession::Impl {
     uint32_t maxFramesInFlight = 0u;
 
     uint64_t frameIndex = 0ull;
+    bool deviceAddresses = false;
+    uint64_t ownDeviceBytes = 0ull; // requested sizes of the session's own DEVICE_LOCAL buffers
 
     ComputeKernel kIndirect;
     ComputeKernel kPrepareQueries;
@@ -202,6 +227,11 @@ struct VkNrcSession::Impl {
     // Indirect dispatch commands: 4 slots x 16 bytes
     cynnl::vk::GpuBuffer indirectCmdBuf;
 
+    // NrcDeviceData block (deviceAddressBuffers) and a 16-byte placeholder bound where a network buffer
+    // is absent (the CoopVec buffers of a network that does not keep them)
+    cynnl::vk::GpuBuffer deviceDataBuf;
+    cynnl::vk::GpuBuffer placeholderBuf;
+
     // Mode 2: CyNNL inline descriptors (EMA and raw weights) over the live network buffers
     cynnl::vk::InlineEvalDescBuffer inlineDescEma;
     cynnl::vk::InlineEvalDescBuffer inlineDescMaster;
@@ -228,6 +258,35 @@ struct VkNrcSession::Impl {
         return (useEma && cfg.enableEma) ? inlineDescEma : inlineDescMaster;
     }
 
+    BufferSlice orPlaceholder(const BufferSlice& s) const noexcept {
+        return s.valid() ? s : placeholderBuf.slice();
+    }
+
+    Result<NrcDeviceData> makeDeviceData(bool useEma) const {
+        if (!deviceAddresses) {
+            return Status::error(StatusCode::InvalidArgument,
+                                 "CyNRC: device addresses need VkNrcCreateInfo::deviceAddressBuffers");
+        }
+        auto addr = cynnl::vk::inlineInferAddresses(network, useEma);
+        if (!addr.ok()) {
+            return addr.status();
+        }
+        NrcDeviceData d{};
+        d.desc = inlineDesc(useEma).desc();
+        d.space = space;
+        d.maxQueries = maxQueries;
+        d.maxTrainRecords = maxTrainRecords;
+        d.maxTrainVertices = maxTrainVertices;
+        d.network = addr.value();
+        d.queries = queryBuf.deviceAddress();
+        d.queryCount = queryCountBuf.deviceAddress();
+        d.trainRecords = trainRecordBuf.deviceAddress();
+        d.trainRecordCount = trainRecordCountBuf.deviceAddress();
+        d.trainVertices = trainVertexBuf.deviceAddress();
+        d.trainVertexCount = trainVertexCountBuf.deviceAddress();
+        return d;
+    }
+
     void writeTs(cynnl::vk::VkTimestampProfiler* prof, VkCommandBuffer cmd, uint32_t idx) const noexcept {
         if (prof != nullptr) {
             prof->writeTimestamp(cmd, idx, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT);
@@ -249,6 +308,12 @@ VkNrcSession& VkNrcSession::operator=(VkNrcSession&&) noexcept = default;
 Result<VkNrcSession> VkNrcSession::create(const cynnl::vk::VkContext& ctx, const VkNrcCreateInfo& info) {
     if (auto st = validateNrcConfig(info.config); !st.ok()) {
         return st;
+    }
+
+    const auto& caps = ctx.capabilities();
+    if (info.deviceAddressBuffers && !(caps.supportsBufferDeviceAddress && caps.supportsInt64)) {
+        return Status::error(StatusCode::Unsupported,
+                             "CyNRC: deviceAddressBuffers needs bufferDeviceAddress and shaderInt64 on the device");
     }
 
     const cynnl::NetworkConfig netCfg = buildCynnlNetworkConfig(info.config);
@@ -286,13 +351,15 @@ Result<VkNrcSession> VkNrcSession::create(const cynnl::vk::VkContext& ctx, const
     netInfo.enableFusedInference = true;
     netInfo.maxFramesInFlight = info.maxFramesInFlight;
     netInfo.pipelineCache = info.pipelineCache;
+    netInfo.deviceAddressBuffers = info.deviceAddressBuffers;
+    netInfo.deterministicReductions = info.deterministicTraining;
 
     auto netRes = cynnl::vk::VkNetwork::create(ctx, netInfo);
     if (!netRes.ok()) {
         return netRes.status();
     }
 
-    auto impl = std::make_unique<Impl>();
+    std::unique_ptr<Impl> impl(new Impl());
     impl->network = std::move(netRes.value());
     impl->ctx = ctx;
     impl->cfg = info.config;
@@ -302,6 +369,7 @@ Result<VkNrcSession> VkNrcSession::create(const cynnl::vk::VkContext& ctx, const
     impl->maxTrainVertices = maxVtx;
     impl->maxRasterPixels = maxRasterPx;
     impl->maxFramesInFlight = info.maxFramesInFlight;
+    impl->deviceAddresses = info.deviceAddressBuffers;
 
     auto gatherRes = cynnl::vk::GatherKernel::create(ctx, info.maxFramesInFlight, info.pipelineCache);
     if (!gatherRes.ok()) {
@@ -321,21 +389,20 @@ Result<VkNrcSession> VkNrcSession::create(const cynnl::vk::VkContext& ctx, const
     }
 
     const VkPipelineCache cache = info.pipelineCache;
-    auto mk = [&](ComputeKernel& dst, std::span<const uint32_t> spv, const char* entry,
-                  uint32_t buffers, uint32_t pcBytes) -> Status {
-        auto k = makeKernel(ctx, spv, entry, buffers, pcBytes, cache);
+    auto mk = [&](ComputeKernel& dst, const char* program, uint32_t buffers, uint32_t pcBytes) -> Status {
+        auto k = makeKernel(ctx, info.shaderSource, program, buffers, pcBytes, cache);
         if (!k.ok()) return k.status();
         dst = std::move(k.value());
         return Status::success();
     };
-    CYNRC_TRY(mk(impl->kIndirect, shaders::getNrcIndirectDispatchSpv(), "mainBuildIndirectDispatch", 2u, sizeof(IndirectDispatchPC)));
-    CYNRC_TRY(mk(impl->kPrepareQueries, shaders::getPrepareQueriesSpv(), "mainPrepareQueries", 3u, sizeof(PrepareQueriesPC)));
-    CYNRC_TRY(mk(impl->kCompositeQueries, shaders::getCompositeQueriesSpv(), "mainCompositeQueries", 4u, sizeof(CompositeQueriesPC)));
-    CYNRC_TRY(mk(impl->kPrepareBootstrap, shaders::getPrepareBootstrapSpv(), "mainPrepareBootstrap", 8u, sizeof(PrepareBootstrapPC)));
-    CYNRC_TRY(mk(impl->kResolveTraining, shaders::getResolveTrainingSpv(), "mainResolveTraining", 9u, sizeof(ResolveTrainingPC)));
-    CYNRC_TRY(mk(impl->kRasterGiQuery, shaders::getRasterGiQuerySpv(), "mainRasterGiQuery", 7u, sizeof(RasterGiQueryPC)));
-    CYNRC_TRY(mk(impl->kRasterGiUpsample, shaders::getRasterGiUpsampleSpv(), "mainRasterGiUpsample", 6u, sizeof(RasterGiUpsamplePC)));
-    CYNRC_TRY(mk(impl->kInlineFp16, shaders::getInlineEvalFp16Spv(), "mainInlineEvalFp16", 8u, sizeof(InlineEvalPC)));
+    CYNRC_TRY(mk(impl->kIndirect, "cynrc_indirect_dispatch", 2u, sizeof(IndirectDispatchPC)));
+    CYNRC_TRY(mk(impl->kPrepareQueries, "cynrc_prepare_queries", 3u, sizeof(PrepareQueriesPC)));
+    CYNRC_TRY(mk(impl->kCompositeQueries, "cynrc_composite_queries", 4u, sizeof(CompositeQueriesPC)));
+    CYNRC_TRY(mk(impl->kPrepareBootstrap, "cynrc_prepare_bootstrap", 8u, sizeof(PrepareBootstrapPC)));
+    CYNRC_TRY(mk(impl->kResolveTraining, "cynrc_resolve_training", 9u, sizeof(ResolveTrainingPC)));
+    CYNRC_TRY(mk(impl->kRasterGiQuery, "cynrc_raster_gi_query", 7u, sizeof(RasterGiQueryPC)));
+    CYNRC_TRY(mk(impl->kRasterGiUpsample, "cynrc_raster_gi_upsample", 6u, sizeof(RasterGiUpsamplePC)));
+    CYNRC_TRY(mk(impl->kInlineFp16, "cynrc_inline_eval", kInlineEvalBuffers, sizeof(InlineEvalPC)));
 
     // Mode 2: descriptors of the live CyNNL buffers (EMA and raw weights)
     auto descEma = cynnl::vk::InlineEvalDescBuffer::create(ctx, impl->network, /*useEma=*/true);
@@ -348,8 +415,9 @@ Result<VkNrcSession> VkNrcSession::create(const cynnl::vk::VkContext& ctx, const
     const cynnl::vk::InlineCompatibility compat = cynnl::vk::queryInlineCompatibility(netCfg, ctx.capabilities());
     const bool coopVecLive = (impl->inlineDescEma.desc().flags & cynnl::vk::kInlineFlagCoopVecLive) != 0u;
     if (compat.coopVec.supported && coopVecLive) {
-        if (auto s = mk(impl->kInlineCoopVec, shaders::getInlineEvalCoopvecSpv(), "mainInlineEvalCoopVec", 9u,
-                        sizeof(InlineEvalPC)); s.ok()) {
+        // Optional program: without its SPIR-V (or a pipeline) the CoopVec inline path is disabled.
+        if (auto st = mk(impl->kInlineCoopVec, "cynrc_inline_eval_coopvec", kInlineEvalBuffers, sizeof(InlineEvalPC));
+            st.ok()) {
             impl->supportsInlineCoopVec = true;
         }
     }
@@ -357,28 +425,30 @@ Result<VkNrcSession> VkNrcSession::create(const cynnl::vk::VkContext& ctx, const
     // Persistent DEVICE_LOCAL buffers
     constexpr VkBufferUsageFlags kStorage =
         VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+    const VkBufferUsageFlags kAddress = info.deviceAddressBuffers ? VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT : 0u;
     auto allocDev = [&](cynnl::vk::GpuBuffer& dst, VkDeviceSize bytes, VkBufferUsageFlags extra = 0u) -> Status {
-        auto r = cynnl::vk::GpuBuffer::create(ctx, std::max<VkDeviceSize>(16u, bytes), kStorage | extra,
-                                              VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+        const VkDeviceSize size = std::max<VkDeviceSize>(16u, bytes);
+        auto r = cynnl::vk::GpuBuffer::create(ctx, size, kStorage | extra, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
         if (!r.ok()) return r.status();
         dst = std::move(r.value());
+        impl->ownDeviceBytes += size;
         return Status::success();
     };
     const VkDeviceSize inStride = kNrcInputDim * sizeof(float);
     const VkDeviceSize outStride = kNrcOutputDim * sizeof(float);
     const uint32_t batch = info.config.trainBatchSize;
 
-    // Mode 1 buffers
-    CYNRC_TRY(allocDev(impl->queryBuf, static_cast<VkDeviceSize>(maxQ) * sizeof(NrcQuery)));
-    CYNRC_TRY(allocDev(impl->queryCountBuf, 16u));
+    // Mode 1 buffers (written by the host's shaders: device addresses when asked)
+    CYNRC_TRY(allocDev(impl->queryBuf, static_cast<VkDeviceSize>(maxQ) * sizeof(NrcQuery), kAddress));
+    CYNRC_TRY(allocDev(impl->queryCountBuf, 16u, kAddress));
     CYNRC_TRY(allocDev(impl->queryInBuf, maxQ * inStride));
     CYNRC_TRY(allocDev(impl->queryPredBuf, maxQ * outStride));
 
     // Self-training buffers
-    CYNRC_TRY(allocDev(impl->trainRecordBuf, static_cast<VkDeviceSize>(maxRec) * sizeof(NrcTrainRecord)));
-    CYNRC_TRY(allocDev(impl->trainRecordCountBuf, 16u));
-    CYNRC_TRY(allocDev(impl->trainVertexBuf, static_cast<VkDeviceSize>(maxVtx) * sizeof(NrcTrainVertex)));
-    CYNRC_TRY(allocDev(impl->trainVertexCountBuf, 16u));
+    CYNRC_TRY(allocDev(impl->trainRecordBuf, static_cast<VkDeviceSize>(maxRec) * sizeof(NrcTrainRecord), kAddress));
+    CYNRC_TRY(allocDev(impl->trainRecordCountBuf, 16u, kAddress));
+    CYNRC_TRY(allocDev(impl->trainVertexBuf, static_cast<VkDeviceSize>(maxVtx) * sizeof(NrcTrainVertex), kAddress));
+    CYNRC_TRY(allocDev(impl->trainVertexCountBuf, 16u, kAddress));
     CYNRC_TRY(allocDev(impl->recToBootBuf, static_cast<VkDeviceSize>(maxRec) * sizeof(uint32_t)));
     CYNRC_TRY(allocDev(impl->bootInBuf, maxRec * inStride));
     CYNRC_TRY(allocDev(impl->bootPredBuf, maxRec * outStride));
@@ -398,6 +468,11 @@ Result<VkNrcSession> VkNrcSession::create(const cynnl::vk::VkContext& ctx, const
 
     // Indirect dispatch commands
     CYNRC_TRY(allocDev(impl->indirectCmdBuf, 64u, VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT));
+    CYNRC_TRY(allocDev(impl->placeholderBuf, 16u));
+    if (info.deviceAddressBuffers) {
+        CYNRC_TRY(allocDev(impl->deviceDataBuf, sizeof(NrcDeviceData),
+                           kAddress | VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT));
+    }
 
     VkNrcSession session;
     session.impl_ = std::move(impl);
@@ -419,11 +494,24 @@ void VkNrcSession::beginFrame(uint32_t frameSlot) noexcept {
 }
 
 void VkNrcSession::recordBeginFrame(VkCommandBuffer cmd) {
-    const auto& tbl = impl_->ctx.table();
-    tbl.vkCmdFillBuffer(cmd, impl_->queryCountBuf.handle(), 0u, 16u, 0u);
-    tbl.vkCmdFillBuffer(cmd, impl_->trainRecordCountBuf.handle(), 0u, 16u, 0u);
-    tbl.vkCmdFillBuffer(cmd, impl_->trainVertexCountBuf.handle(), 0u, 16u, 0u);
-    impl_->ctx.barrierTransferToCompute(cmd);
+    auto& im = *impl_;
+    const auto& tbl = im.ctx.table();
+    // Earlier readers and writers of the counters and of the block (previous frame in this command buffer).
+    im.ctx.memoryBarrier(cmd, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
+                         VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT,
+                         VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT);
+    tbl.vkCmdFillBuffer(cmd, im.queryCountBuf.handle(), 0u, 16u, 0u);
+    tbl.vkCmdFillBuffer(cmd, im.trainRecordCountBuf.handle(), 0u, 16u, 0u);
+    tbl.vkCmdFillBuffer(cmd, im.trainVertexCountBuf.handle(), 0u, 16u, 0u);
+    if (im.deviceAddresses && im.deviceDataBuf.valid()) {
+        if (auto d = im.makeDeviceData(/*useEma=*/true); d.ok()) {
+            tbl.vkCmdUpdateBuffer(cmd, im.deviceDataBuf.handle(), 0u, sizeof(NrcDeviceData), &d.value());
+        }
+    }
+    // Host shaders of any stage (ray tracing, fragment, compute) append right after.
+    im.ctx.memoryBarrier(cmd, VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT,
+                         VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
+                         VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT);
 }
 
 cynnl::vk::BufferSlice VkNrcSession::queryBuffer() const noexcept { return impl_->queryBuf.slice(); }
@@ -558,6 +646,13 @@ Status VkNrcSession::recordTrain(VkCommandBuffer cmd,
                                  cynnl::vk::VkTimestampProfiler* profiler,
                                  uint32_t tsBaseIdx) {
     auto& im = *impl_;
+    if (im.network.weightsFrozen()) {
+        // Inference only: nothing to resolve or optimize, and the frame index (gather seed) stays put.
+        for (uint32_t i = 0u; i < 4u; ++i) {
+            im.writeTs(profiler, cmd, tsBaseIdx + i);
+        }
+        return Status::success();
+    }
     CYNRC_TRY(im.recordResolveTraining(cmd, /*allowBootstrap=*/true, im.cfg.bootstrapMinTrainSteps, profiler, tsBaseIdx));
 
     const uint32_t steps = (stepsOverride > 0u) ? stepsOverride : im.cfg.trainStepsPerFrame;
@@ -617,14 +712,20 @@ Status VkNrcSession::recordInlineEval(VkCommandBuffer cmd,
     const InlineWeightBuffers w = inlineWeights(useEma);
     const bool coopVec = preferCoopVec && im.supportsInlineCoopVec;
 
-    std::vector<BufferSlice> bufs;
-    bufs.reserve(9u);
-    bufs.push_back(samplesBuf);
-    bufs.push_back(w.desc);
-    for (const BufferSlice& s : w.network.forPath(coopVec ? cynnl::vk::InlinePath::CoopVec : cynnl::vk::InlinePath::Fp16)) {
-        bufs.push_back(s);
-    }
-    bufs.push_back(outRadBuf);
+    // shaders/kernels/inline_eval.slang: queries, descriptor, the CynnlInlineBuffers fields, output.
+    using cynnl::vk::InlineBinding;
+    const std::array<BufferSlice, kInlineEvalBuffers> bufs = {
+        samplesBuf,
+        w.desc,
+        im.orPlaceholder(w.network[InlineBinding::EncodingSlices]),
+        im.orPlaceholder(w.network[InlineBinding::GridLevels]),
+        im.orPlaceholder(w.network[InlineBinding::EncodingParamsFp16]),
+        im.orPlaceholder(w.network[InlineBinding::MlpLayers]),
+        im.orPlaceholder(w.network[InlineBinding::MlpFp16]),
+        im.orPlaceholder(w.network[InlineBinding::CoopLayers]),
+        im.orPlaceholder(w.network[InlineBinding::CoopWeights]),
+        im.orPlaceholder(w.network[InlineBinding::CoopBiases]),
+        outRadBuf};
 
     InlineEvalPC pc{};
     pc.space = im.space;
@@ -714,13 +815,49 @@ Status VkNrcSession::recordRasterGi(VkCommandBuffer cmd,
 }
 
 // ===========================================================================
-// 6. Sync, Reset & Inspection
+// 6. Transfers, reset & inspection
 // ===========================================================================
-Status VkNrcSession::uploadFromCpu(VkQueue queue, VkCommandPool pool, const CpuNrcSession& cpu) {
+uint64_t VkNrcSession::uploadStagingBytes() const noexcept { return impl_->network.uploadStagingBytes(); }
+uint64_t VkNrcSession::downloadStagingBytes() const noexcept { return impl_->network.downloadStagingBytes(); }
+
+Status VkNrcSession::recordUploadFromCpu(VkCommandBuffer cmd, const CpuNrcSession& cpu,
+                                         const cynnl::vk::StagingRange& staging) {
+    CYNRC_TRY(impl_->network.recordUploadFromCpu(cmd, cpu.network(), staging));
     impl_->space = cpu.spaceParams();
     impl_->frameIndex = cpu.frameIndex();
-    // Weights, EMA, moments and step counters (the GPU train state follows the CPU optimizer state).
-    return impl_->network.uploadFromCpu(queue, pool, cpu.network());
+    return Status::success();
+}
+
+Status VkNrcSession::recordDownloadToCpu(VkCommandBuffer cmd, cynnl::vk::BufferSlice staging) const {
+    return impl_->network.recordDownloadToCpu(cmd, staging);
+}
+
+Status VkNrcSession::applyDownloadToCpu(const void* stagingData, uint64_t bytes, CpuNrcSession& cpu) const {
+    return impl_->network.applyDownloadToCpu(stagingData, bytes, cpu.network());
+}
+
+Status VkNrcSession::recordResetCache(VkCommandBuffer cmd, const cynnl::vk::StagingRange& staging, uint64_t newSeed) {
+    const uint64_t seed = (newSeed != 0ull) ? newSeed : impl_->cfg.seed;
+    // Same weights as CpuNrcSession::create / resetCache with this seed (outputLayerInitScale included).
+    CYNRC_TRY(impl_->network.recordReinitialize(cmd, staging, seed));
+    impl_->cfg.seed = seed;
+    impl_->frameIndex = 0ull;
+    return Status::success();
+}
+
+Status VkNrcSession::recordTrainStateReadback(VkCommandBuffer cmd, cynnl::vk::BufferSlice dst) const {
+    return impl_->network.recordTrainStateReadback(cmd, dst, 0u);
+}
+
+Status VkNrcSession::recordLossReadback(VkCommandBuffer cmd, cynnl::vk::BufferSlice dst) const {
+    return impl_->network.recordLossReadback(cmd, dst, 0u);
+}
+
+Status VkNrcSession::uploadFromCpu(VkQueue queue, VkCommandPool pool, const CpuNrcSession& cpu) {
+    CYNRC_TRY(impl_->network.uploadFromCpu(queue, pool, cpu.network()));
+    impl_->space = cpu.spaceParams();
+    impl_->frameIndex = cpu.frameIndex();
+    return Status::success();
 }
 
 Status VkNrcSession::downloadToCpu(VkQueue queue, VkCommandPool pool, CpuNrcSession& cpu) const {
@@ -728,12 +865,11 @@ Status VkNrcSession::downloadToCpu(VkQueue queue, VkCommandPool pool, CpuNrcSess
 }
 
 Status VkNrcSession::resetCache(VkQueue queue, VkCommandPool pool, uint64_t newSeed) {
-    if (newSeed != 0ull) {
-        impl_->cfg.seed = newSeed;
-    }
+    const uint64_t seed = (newSeed != 0ull) ? newSeed : impl_->cfg.seed;
+    CYNRC_TRY(impl_->network.reinitialize(queue, pool, seed));
+    impl_->cfg.seed = seed;
     impl_->frameIndex = 0ull;
-    // Same weights as CpuNrcSession::create / resetCache with this seed (outputLayerInitScale included).
-    return impl_->network.reinitialize(queue, pool, impl_->cfg.seed);
+    return Status::success();
 }
 
 Result<float> VkNrcSession::readLastLoss(VkQueue queue, VkCommandPool pool) const {
@@ -748,9 +884,15 @@ Result<cynnl::vk::VkNetwork::TrainState> VkNrcSession::readTrainState(VkQueue qu
     return impl_->network.readTrainState(queue, pool, 0u);
 }
 
-Status VkNrcSession::recordLossReadback(VkCommandBuffer cmd, cynnl::vk::BufferSlice dst) const {
-    return impl_->network.recordLossReadback(cmd, dst, 0u);
+void VkNrcSession::setWeightsFrozen(bool frozen) noexcept { impl_->network.setWeightsFrozen(frozen); }
+bool VkNrcSession::weightsFrozen() const noexcept { return impl_->network.weightsFrozen(); }
+
+Result<NrcDeviceData> VkNrcSession::deviceData(bool useEma) const { return impl_->makeDeviceData(useEma); }
+VkDeviceAddress VkNrcSession::deviceDataAddress() const noexcept { return impl_->deviceDataBuf.deviceAddress(); }
+cynnl::vk::BufferSlice VkNrcSession::deviceDataBuffer() const noexcept {
+    return impl_->deviceDataBuf.valid() ? impl_->deviceDataBuf.slice(0u, sizeof(NrcDeviceData)) : cynnl::vk::BufferSlice{};
 }
+bool VkNrcSession::deviceAddressBuffersEnabled() const noexcept { return impl_->deviceAddresses; }
 
 void VkNrcSession::setSpaceParams(const NrcSpaceParams& params) noexcept {
     impl_->space = params;
@@ -761,5 +903,10 @@ const NrcConfig& VkNrcSession::config() const noexcept { return impl_->cfg; }
 const NrcSpaceParams& VkNrcSession::spaceParams() const noexcept { return impl_->space; }
 uint64_t VkNrcSession::frameIndex() const noexcept { return impl_->frameIndex; }
 bool VkNrcSession::supportsInlineCoopVec() const noexcept { return impl_->supportsInlineCoopVec; }
+cynnl::ExecutionBackend VkNrcSession::activeInferBackend() const noexcept { return impl_->network.activeInferBackend(); }
+cynnl::ExecutionBackend VkNrcSession::activeTrainBackend() const noexcept { return impl_->network.activeTrainBackend(); }
+uint64_t VkNrcSession::allocatedDeviceMemoryBytes() const noexcept {
+    return impl_->ownDeviceBytes + impl_->network.allocatedDeviceMemoryBytes();
+}
 
 } // namespace cynrc::vk

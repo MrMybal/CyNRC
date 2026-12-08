@@ -4,7 +4,7 @@ title: CyNRC
 description: Neural radiance caching for C++20 rendering engines.
 section: Guide
 order: 0
-revision: 1
+revision: 2
 ---
 
 ## What CyNRC does {#purpose}
@@ -38,4 +38,4 @@ Use the [quick start](doc:quickstart) to build the library and reproduce the sce
 
 ## Version and scope {#scope}
 
-This manual describes CyNRC 0.1.0. The project is distributed as source; no standalone application or prebuilt SDK is supplied here. GPU capabilities and performance depend on the enabled Vulkan features and CyNNL backend. Consult [troubleshooting](doc:troubleshooting) and the [license index](doc:license) before integrating a distribution.
+This manual describes CyNRC 0.2.0. The project is distributed as source; no standalone application or prebuilt SDK is supplied here. GPU capabilities and performance depend on the enabled Vulkan features and CyNNL backend. Consult [troubleshooting](doc:troubleshooting) and the [license index](doc:license) before integrating a distribution.

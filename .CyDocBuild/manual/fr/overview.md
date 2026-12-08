@@ -4,7 +4,7 @@ title: CyNRC
 description: Cache de radiance neuronal pour les moteurs de rendu C++20.
 section: Guide
 order: 0
-sourceRevision: 1
+sourceRevision: 2
 ---
 
 ## Rôle de CyNRC {#purpose}
@@ -38,4 +38,4 @@ Le [démarrage rapide](doc:quickstart) explique comment compiler la bibliothèqu
 
 ## Version et périmètre {#scope}
 
-Ce manuel décrit CyNRC 0.1.0. Le projet est distribué sous forme de sources ; aucune application autonome ni aucun SDK précompilé n’est fourni ici. Les capacités et performances GPU dépendent des fonctions Vulkan activées et du backend CyNNL. Consultez le [dépannage](doc:troubleshooting) et l’[index des licences](doc:license) avant de préparer une distribution.
+Ce manuel décrit CyNRC 0.2.0. Le projet est distribué sous forme de sources ; aucune application autonome ni aucun SDK précompilé n’est fourni ici. Les capacités et performances GPU dépendent des fonctions Vulkan activées et du backend CyNNL. Consultez le [dépannage](doc:troubleshooting) et l’[index des licences](doc:license) avant de préparer une distribution.

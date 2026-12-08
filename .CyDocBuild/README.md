@@ -1,6 +1,6 @@
 # Documentation toolchain
 
-This workspace builds the bilingual CyNRC manual using **CyDoc 0.2.0**. CyNRC itself remains version **0.1.0**.
+This workspace builds the bilingual CyNRC manual using **CyDoc 0.2.0**. CyNRC itself is version **0.2.0**.
 
 With Node.js 22+ and npm installed, run here:
 

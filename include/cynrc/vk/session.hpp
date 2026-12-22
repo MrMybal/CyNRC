@@ -37,6 +37,7 @@
 #include "cynrc/core/config.hpp"
 #include "cynrc/core/cpu_session.hpp"
 #include "cynrc/core/records.hpp"
+#include "cynrc/core/scene_change.hpp"
 #include "cynrc/core/types.hpp"
 
 #include <cstddef>
@@ -221,6 +222,18 @@ public:
                        cynnl::vk::VkTimestampProfiler* profiler = nullptr,
                        uint32_t tsBaseIdx = 0u);
 
+    // Tells the session that the lighting or the geometry changed (a lamp switched off, a door opened): the
+    // next `frames` recordTrain calls react, so the cache forgets the old light in a few frames instead of
+    // some tens (scene_change.hpp, same rule as CpuNrcSession). `intensity` in (0, 1]: 1 for a light
+    // switched on or off, less for a small change. A reacting call runs up to 4 times the optimizer steps
+    // (8 to 16 at intensity 1), and costs as much more; an explicit stepsOverride is kept. The change is
+    // learnt from the training records of these frames: give them the new light, and more suffixes where it
+    // changed if they can be aimed. A call during a reaction extends it; frozen weights suspend it; a reset
+    // ends it; recordUploadFromCpu copies the one of the CPU session. An invalid argument returns an error
+    // and does nothing.
+    Status notifySceneChange(float intensity = 1.0f, uint32_t frames = 8u);
+    [[nodiscard]] const NrcSceneReaction& sceneReaction() const noexcept;
+
     // v0.2 determinism: while frozen, recordTrain records no work and changes nothing (weights, EMA,
     // optimizer moments, train state, frame index), so every query returns the same radiance frame after
     // frame: the "inference only" mode an engine needs to compare images with a reference. Uploads and
@@ -273,7 +286,8 @@ public:
     [[nodiscard]] uint64_t downloadStagingBytes() const noexcept; // recordDownloadToCpu
 
     // Weights, EMA, optimizer moments and step counters of `cpu` (the GPU train state follows the CPU
-    // optimizer state). The space parameters and frame index of `cpu` apply at once on the host.
+    // optimizer state). The space parameters, frame index and scene reaction of `cpu` apply at once on the
+    // host.
     Status recordUploadFromCpu(VkCommandBuffer cmd, const CpuNrcSession& cpu, const cynnl::vk::StagingRange& staging);
     // Copies the network into `staging`; once the submission completed, applyDownloadToCpu.
     Status recordDownloadToCpu(VkCommandBuffer cmd, cynnl::vk::BufferSlice staging) const;

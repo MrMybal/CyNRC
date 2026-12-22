@@ -201,6 +201,7 @@ if(CYNRC_BUILD_TESTS)
         tests/cpu/main.cpp
         tests/cpu/test_space_spread_demod.cpp
         tests/cpu/test_space_params.cpp
+        tests/cpu/test_scene_change.cpp
         tests/cpu/test_self_training_bootstrap.cpp
         tests/cpu/test_cornell_cpu.cpp
     )

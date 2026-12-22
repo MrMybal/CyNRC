@@ -110,6 +110,12 @@ struct InlineEvalPC {
 };
 static_assert(sizeof(InlineEvalPC) == 64);
 
+struct BlendEmaPC {
+    uint32_t count;
+    float blend;
+};
+static_assert(sizeof(BlendEmaPC) == 8);
+
 // shaders/kernels/inline_eval.slang: queries, descriptor, 8 network buffers, output.
 constexpr uint32_t kInlineEvalBuffers = 11u;
 
@@ -185,6 +191,7 @@ struct VkNrcSession::Impl : cynnl::HostAllocated {
     uint32_t maxFramesInFlight = 0u;
 
     uint64_t frameIndex = 0ull;
+    NrcSceneReaction reaction{};
     bool deviceAddresses = false;
     uint64_t ownDeviceBytes = 0ull; // requested sizes of the session's own DEVICE_LOCAL buffers
 
@@ -193,6 +200,7 @@ struct VkNrcSession::Impl : cynnl::HostAllocated {
     ComputeKernel kCompositeQueries;
     ComputeKernel kPrepareBootstrap;
     ComputeKernel kResolveTraining;
+    ComputeKernel kBlendEma; // only with an EMA
     ComputeKernel kRasterGiQuery;
     ComputeKernel kRasterGiUpsample;
     ComputeKernel kInlineFp16;
@@ -307,6 +315,7 @@ struct VkNrcSession::Impl : cynnl::HostAllocated {
 
     Status recordResolveTraining(VkCommandBuffer cmd, bool allowBootstrap, uint32_t minTrainSteps,
                                  cynnl::vk::VkTimestampProfiler* profiler, uint32_t tsBaseIdx);
+    Status recordBlendEma(VkCommandBuffer cmd, float blend);
 };
 
 // ===========================================================================
@@ -429,6 +438,9 @@ Result<VkNrcSession> VkNrcSession::create(const cynnl::vk::VkContext& ctx, const
     }
     CYNRC_TRY(mk(impl->kPrepareBootstrap, "cynrc_prepare_bootstrap", 8u, sizeof(PrepareBootstrapPC)));
     CYNRC_TRY(mk(impl->kResolveTraining, "cynrc_resolve_training", 9u, sizeof(ResolveTrainingPC)));
+    if (info.config.enableEma) {
+        CYNRC_TRY(mk(impl->kBlendEma, "cynrc_blend_ema", 3u, sizeof(BlendEmaPC)));
+    }
     if (useRasterGi) {
         CYNRC_TRY(mk(impl->kRasterGiQuery, "cynrc_raster_gi_query", 7u, sizeof(RasterGiQueryPC)));
         CYNRC_TRY(mk(impl->kRasterGiUpsample, "cynrc_raster_gi_upsample", 6u, sizeof(RasterGiUpsamplePC)));
@@ -673,6 +685,28 @@ Status VkNrcSession::Impl::recordResolveTraining(VkCommandBuffer cmd, bool allow
     return Status::success();
 }
 
+// Moves the EMA parameters (MLP, encoding) towards the trained ones. The inference weights follow at the end
+// of the next CyNNL training step, which must be recorded after it.
+Status VkNrcSession::Impl::recordBlendEma(VkCommandBuffer cmd, float blend) {
+    const std::array<std::array<BufferSlice, 2>, 2> params = {{
+        {network.mlpFloatParamsBuffer(/*useEma=*/true), network.mlpFloatParamsBuffer(/*useEma=*/false)},
+        {network.encodingParamsBuffer(/*useEma=*/true), network.encodingParamsBuffer(/*useEma=*/false)},
+    }};
+    ctx.barrierAllComputeTransfer(cmd); // earlier readers and writers of the weights
+    for (const auto& [ema, trained] : params) {
+        if (!ema.valid()) {
+            continue; // an encoding without parameters
+        }
+        const std::array<BufferSlice, 3> bufs = {ema, trained, trainSampleCountBuf.slice()};
+        BlendEmaPC pc{};
+        pc.count = static_cast<uint32_t>(ema.size / sizeof(float));
+        pc.blend = blend;
+        CYNRC_TRY(bind(kBlendEma, cmd, bufs, &pc, sizeof(pc), BindingHint::Static));
+        kBlendEma.dispatchLinear(cmd, (static_cast<uint64_t>(pc.count) + 63u) / 64u);
+    }
+    return Status::success();
+}
+
 Status VkNrcSession::recordResolveTrainingOnly(VkCommandBuffer cmd,
                                                bool allowBootstrap,
                                                cynnl::vk::VkTimestampProfiler* profiler,
@@ -694,10 +728,15 @@ Status VkNrcSession::recordTrain(VkCommandBuffer cmd,
     }
     CYNRC_TRY(im.recordResolveTraining(cmd, /*allowBootstrap=*/true, im.cfg.bootstrapMinTrainSteps, profiler, tsBaseIdx));
 
-    const uint32_t steps = (stepsOverride > 0u) ? stepsOverride : im.cfg.trainStepsPerFrame;
+    // A reaction to a scene change runs more steps, each on an EMA moved towards the trained weights.
+    const uint32_t steps = (stepsOverride > 0u) ? stepsOverride : im.reaction.trainSteps(im.cfg.trainStepsPerFrame);
+    const float emaBlend = im.cfg.enableEma ? im.reaction.emaBlend() : 0.0f;
     const uint32_t batchSize = im.cfg.trainBatchSize;
 
     for (uint32_t s = 0u; s < steps; ++s) {
+        if (emaBlend > 0.0f) {
+            CYNRC_TRY(im.recordBlendEma(cmd, emaBlend));
+        }
         // CyNNL reservoir gather: same rule as CpuNetwork::trainStepGather (CpuNrcSession::resolveAndTrain)
         cynnl::vk::GatherRecordInfo gi{};
         gi.poolInputs = im.trainInBuf.slice();
@@ -719,6 +758,7 @@ Status VkNrcSession::recordTrain(VkCommandBuffer cmd,
     }
     im.ctx.barrierComputeToCompute(cmd);
 
+    im.reaction.advance();
     ++im.frameIndex;
     im.writeTs(profiler, cmd, tsBaseIdx + 3u);
     return Status::success();
@@ -866,6 +906,7 @@ Status VkNrcSession::recordUploadFromCpu(VkCommandBuffer cmd, const CpuNrcSessio
     CYNRC_TRY(impl_->network.recordUploadFromCpu(cmd, cpu.network(), staging));
     impl_->space = cpu.spaceParams();
     impl_->frameIndex = cpu.frameIndex();
+    impl_->reaction = cpu.sceneReaction();
     return Status::success();
 }
 
@@ -883,6 +924,7 @@ Status VkNrcSession::recordResetCache(VkCommandBuffer cmd, const cynnl::vk::Stag
     CYNRC_TRY(impl_->network.recordReinitialize(cmd, staging, seed));
     impl_->cfg.seed = seed;
     impl_->frameIndex = 0ull;
+    impl_->reaction = NrcSceneReaction{};
     return Status::success();
 }
 
@@ -898,6 +940,7 @@ Status VkNrcSession::uploadFromCpu(VkQueue queue, VkCommandPool pool, const CpuN
     CYNRC_TRY(impl_->network.uploadFromCpu(queue, pool, cpu.network()));
     impl_->space = cpu.spaceParams();
     impl_->frameIndex = cpu.frameIndex();
+    impl_->reaction = cpu.sceneReaction();
     return Status::success();
 }
 
@@ -910,6 +953,7 @@ Status VkNrcSession::resetCache(VkQueue queue, VkCommandPool pool, uint64_t newS
     CYNRC_TRY(impl_->network.reinitialize(queue, pool, seed));
     impl_->cfg.seed = seed;
     impl_->frameIndex = 0ull;
+    impl_->reaction = NrcSceneReaction{};
     return Status::success();
 }
 
@@ -924,6 +968,11 @@ Result<uint64_t> VkNrcSession::readTotalTrainSteps(VkQueue queue, VkCommandPool 
 Result<cynnl::vk::VkNetwork::TrainState> VkNrcSession::readTrainState(VkQueue queue, VkCommandPool pool) const {
     return impl_->network.readTrainState(queue, pool, 0u);
 }
+
+Status VkNrcSession::notifySceneChange(float intensity, uint32_t frames) {
+    return addSceneChange(impl_->reaction, intensity, frames);
+}
+const NrcSceneReaction& VkNrcSession::sceneReaction() const noexcept { return impl_->reaction; }
 
 void VkNrcSession::setWeightsFrozen(bool frozen) noexcept { impl_->network.setWeightsFrozen(frozen); }
 bool VkNrcSession::weightsFrozen() const noexcept { return impl_->network.weightsFrozen(); }

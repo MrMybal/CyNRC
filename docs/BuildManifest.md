@@ -63,6 +63,7 @@ slangc shaders/kernels/<source> -target spirv -stage compute -entry <entry point
 | `cynrc_composite_queries.spv` | `composite_queries.slang` | `mainCompositeQueries` | `spirv_1_5` | — | 4 / 64 B |
 | `cynrc_prepare_bootstrap.spv` | `prepare_bootstrap.slang` | `mainPrepareBootstrap` | `spirv_1_5` | — | 8 / 64 B |
 | `cynrc_resolve_training.spv` | `resolve_training.slang` | `mainResolveTraining` | `spirv_1_5` | — | 9 / 64 B |
+| `cynrc_blend_ema.spv` | `blend_ema.slang` | `mainBlendEma` | `spirv_1_5` | — | 3 / 8 B |
 | `cynrc_raster_gi_query.spv` | `raster_gi_query.slang` | `mainRasterGiQuery` | `spirv_1_5` | — | 7 / 80 B |
 | `cynrc_raster_gi_upsample.spv` | `raster_gi_upsample.slang` | `mainRasterGiUpsample` | `spirv_1_5` | — | 6 / 80 B |
 | `cynrc_inline_eval.spv` | `inline_eval.slang` | `mainInlineEval` | `spirv_1_5` | — | 11 / 64 B |

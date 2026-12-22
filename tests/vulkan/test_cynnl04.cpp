@@ -456,7 +456,7 @@ TEST_CASE("CyNNL 0.4: SpirvLibrary serves CyNRC's programs from files; lookup or
     REQUIRE_MESSAGE(h.ok(), h.initError());
 
     const auto programs = spirvPrograms();
-    REQUIRE(programs.size() == 9u);
+    REQUIRE(programs.size() == 10u);
     for (const auto& p : programs) {
         CHECK(std::string_view(p.name).starts_with("cynrc_"));
     }

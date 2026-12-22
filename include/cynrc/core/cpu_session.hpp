@@ -7,6 +7,7 @@
 #include "cynrc/core/config.hpp"
 #include "cynrc/core/math.hpp"
 #include "cynrc/core/records.hpp"
+#include "cynrc/core/scene_change.hpp"
 
 #include <cstdint>
 #include <span>
@@ -72,7 +73,13 @@ public:
                                   std::span<const NrcTrainVertex> vertices,
                                   uint32_t stepsOverride = 0u);
 
-    // Clean cache reset (scene cut / camera teleportation)
+    // Tells the session that the lighting or the geometry changed: the next `frames` calls of
+    // resolveAndTrain react, so the cache forgets the old light in a few frames instead of some tens (see
+    // scene_change.hpp). `intensity` in (0, 1]: 1 for a light switched on or off, less for a small change.
+    // A call during a reaction extends it; an invalid argument returns an error and does nothing.
+    Status notifySceneChange(float intensity = 1.0f, uint32_t frames = 8u);
+
+    // Clean cache reset (scene cut / camera teleportation); ends a reaction in progress
     Status resetCache(uint64_t newSeed = 0ull);
 
     // Update scene space parameters dynamically (e.g. moving AABB). Parameters that validateSpaceParams
@@ -84,6 +91,7 @@ public:
     [[nodiscard]] const NrcConfig& config() const noexcept { return cfg_; }
     [[nodiscard]] const NrcSpaceParams& spaceParams() const noexcept { return space_; }
     [[nodiscard]] uint64_t frameIndex() const noexcept { return frameIndex_; }
+    [[nodiscard]] const NrcSceneReaction& sceneReaction() const noexcept { return reaction_; }
     // Optimizer steps applied by the cache network (its MLP step counter): steps without samples or
     // with non-finite gradients are not counted.
     [[nodiscard]] uint64_t totalTrainSteps() const noexcept;
@@ -93,6 +101,7 @@ private:
     NrcSpaceParams space_{};
     cynnl::CpuNetwork network_;
     uint64_t frameIndex_ = 0ull;
+    NrcSceneReaction reaction_{};
 };
 
 } // namespace cynrc

@@ -5,7 +5,7 @@ description: Choose a preset, scene mapping, radiometry and training budget.
 section: Guide
 parent: overview
 order: 2
-revision: 3
+revision: 4
 ---
 
 ## Presets {#presets}
@@ -24,7 +24,7 @@ Create a configuration with `NrcConfig::makePreset(preset, sceneMin, sceneMax)` 
 
 `AabbLinear` maps the supplied scene box into normalized coordinates. Use meaningful bounds that cover the geometry. `SphericalContraction` and `LogContraction` support unbounded coordinates around the configured scene center; set a positive `contractionRadius`. C++ `normalizeScenePosition` and Slang `cynrcNormalizePosition` use matching conventions.
 
-`toSpaceParams()` converts spatial and radiometric settings into the shared GPU structure. `setSpaceParams()` updates these values in a session. Changing the coordinate interpretation can make old learned weights inappropriate; use `resetCache()` for scene cuts or major changes.
+`toSpaceParams()` converts spatial and radiometric settings into the shared GPU structure. `setSpaceParams()` updates these values in a session. It returns a `Status`: a box that is empty or not finite, a radius, an epsilon or a clamp that is not positive, or an unknown mapping mode is refused, and the session keeps its previous values. `validateSpaceParams()` applies the same rules without a session. Changing the coordinate interpretation can make old learned weights inappropriate; use `resetCache()` for scene cuts or major changes.
 
 ## Radiance conventions {#radiometry}
 

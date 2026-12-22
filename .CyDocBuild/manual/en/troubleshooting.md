@@ -5,7 +5,7 @@ description: Resolve missing dependencies, invalid cache inputs and common GPU i
 section: Guide
 parent: overview
 order: 3
-revision: 2
+revision: 3
 ---
 
 ## CyNNL not found {#cynnl}
@@ -24,7 +24,7 @@ Read the returned `Status.message`. Check the driver’s Vulkan version, availab
 
 Check valid masks and flags, world-space coordinates, normals, view directions, linear depth, linear albedo and radiance. Check buffer capacities and whether query append calls overflow. Verify that training suffixes are populated and optimization steps are actually recorded.
 
-For raster GI, use matching indirect-only training and add direct lighting once. For inline shaders, record a compute-write to shader-read barrier after `recordTrain`: the inline buffers are the live training buffers. After a scene replacement or incompatible coordinate change, reset the cache and supply new training data.
+For raster GI, use matching indirect-only training and add direct lighting once. For inline shaders, record a compute-write to shader-read barrier after `recordTrain`: the inline buffers are the live training buffers. When a light is switched on or off, call [`notifySceneChange()`](doc:training#reset) and the old light fades in a few frames. After a scene replacement or incompatible coordinate change, reset the cache and supply new training data.
 
 ## Flickering, corrupted buffers or validation errors {#synchronization}
 
@@ -32,7 +32,7 @@ Check shared structure sizes, descriptor ranges and storage-buffer usage. Add me
 
 ## GPU memory use is too high {#memory}
 
-Reduce `maxQueries`, maximum raster dimensions and training capacities to the workload required. Use lower raster query resolution or a smaller preset. Recreate the session after changing capacities. See [performance](doc:performance#memory).
+Name only the modes you record in `VkNrcCreateInfo::modes`, then reduce `maxQueries`, maximum raster dimensions and training capacities to the workload required. Use lower raster query resolution or a smaller preset. Recreate the session after changing capacities. See [performance](doc:performance#memory).
 
 ## Read the manual locally {#manual}
 

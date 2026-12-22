@@ -5,7 +5,7 @@ description: Résoudre les dépendances manquantes, les entrées de cache invali
 section: Guide
 parent: overview
 order: 3
-sourceRevision: 2
+sourceRevision: 3
 ---
 
 ## CyNNL introuvable {#cynnl}
@@ -24,7 +24,7 @@ Lisez le `Status.message` renvoyé. Vérifiez la version Vulkan du pilote, les f
 
 Vérifiez les masques et indicateurs de validité, les coordonnées monde, les normales, les directions de vue, la profondeur linéaire et les albédos et radiances linéaires. Contrôlez les capacités des tampons et les dépassements des ajouts de requêtes. Vérifiez que les suffixes d’entraînement sont remplis et que les étapes d’optimisation sont effectivement enregistrées.
 
-Pour la GI raster, utilisez un entraînement indirect seul cohérent et ajoutez une seule fois l’éclairage direct. Pour les shaders inline, enregistrez une barrière écriture compute vers lecture shader après `recordTrain` : les tampons inline sont les tampons d’entraînement vivants. Après un remplacement de scène ou un changement incompatible de coordonnées, réinitialisez le cache et fournissez de nouvelles données d’entraînement.
+Pour la GI raster, utilisez un entraînement indirect seul cohérent et ajoutez une seule fois l’éclairage direct. Pour les shaders inline, enregistrez une barrière écriture compute vers lecture shader après `recordTrain` : les tampons inline sont les tampons d’entraînement vivants. Quand une lumière s’allume ou s’éteint, appelez [`notifySceneChange()`](doc:training#reset) : l’ancienne lumière disparaît en quelques images. Après un remplacement de scène ou un changement incompatible de coordonnées, réinitialisez le cache et fournissez de nouvelles données d’entraînement.
 
 ## Scintillement, tampons corrompus ou erreurs de validation {#synchronization}
 
@@ -32,7 +32,7 @@ Vérifiez les tailles des structures partagées, les plages de descripteurs et l
 
 ## Consommation mémoire GPU excessive {#memory}
 
-Réduisez `maxQueries`, les dimensions raster maximales et les capacités d’entraînement à la charge nécessaire. Utilisez une résolution de requête raster inférieure ou un préréglage plus petit. Recréez la session après avoir changé ses capacités. Consultez les [performances](doc:performance#memory).
+Ne nommez que les modes que vous enregistrez dans `VkNrcCreateInfo::modes`, puis réduisez `maxQueries`, les dimensions raster maximales et les capacités d’entraînement à la charge nécessaire. Utilisez une résolution de requête raster inférieure ou un préréglage plus petit. Recréez la session après avoir changé ses capacités. Consultez les [performances](doc:performance#memory).
 
 ## Lire le manuel localement {#manual}
 

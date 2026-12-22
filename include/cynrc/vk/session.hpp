@@ -225,12 +225,12 @@ public:
     // Tells the session that the lighting or the geometry changed (a lamp switched off, a door opened): the
     // next `frames` recordTrain calls react, so the cache forgets the old light in a few frames instead of
     // some tens (scene_change.hpp, same rule as CpuNrcSession). `intensity` in (0, 1]: 1 for a light
-    // switched on or off, less for a small change. A reacting call runs up to 4 times the optimizer steps
-    // (8 to 16 at intensity 1), and costs as much more; an explicit stepsOverride is kept. The change is
-    // learnt from the training records of these frames: give them the new light, and more suffixes where it
-    // changed if they can be aimed. A call during a reaction extends it; frozen weights suspend it; a reset
-    // ends it; recordUploadFromCpu copies the one of the CPU session. An invalid argument returns an error
-    // and does nothing.
+    // switched on or off, less for a small change. A reacting call runs more optimizer steps (at intensity
+    // 1, 8 instead of the 2 of Ultra and Balanced or the 1 of Lite; 16 at most), and costs as much more; an
+    // explicit stepsOverride is kept. The change is learnt from the training records of these frames: give
+    // them the new light, and more suffixes where it changed if they can be aimed. A call during a reaction
+    // extends it; frozen weights suspend it; a reset ends it; recordUploadFromCpu copies the one of the CPU
+    // session. An invalid argument returns an error and does nothing.
     Status notifySceneChange(float intensity = 1.0f, uint32_t frames = 8u);
     [[nodiscard]] const NrcSceneReaction& sceneReaction() const noexcept;
 

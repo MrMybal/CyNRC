@@ -4,7 +4,7 @@ title: Performance and quality
 description: Reproduce GPU timings and compare cache output with the bundled reference renderer.
 section: Reference
 order: 21
-revision: 3
+revision: 4
 ---
 
 ## Measurement method {#method}
@@ -58,4 +58,4 @@ These values refer to the example scene and its sampling/training settings. Scen
 
 ## Memory and backend choices {#memory}
 
-Size query and raster capacities for actual use: with CyNNL’s fused inference they, not inference scratch storage, set the memory cost. For raster GI, lowering query resolution usually saves more inference work than optimizing the small packing/compositing passes. Inline shaders read the live training buffers, so they add no synchronization cost beyond one barrier after training.
+Leave out the modes you do not record ([`VkNrcCreateInfo::modes`](doc:integration#capacity)), then size query and raster capacities for actual use: with CyNNL’s fused inference they, not inference scratch storage, set the memory cost. For raster GI, lowering query resolution usually saves more inference work than optimizing the small packing/compositing passes. Inline shaders read the live training buffers, so they add no synchronization cost beyond one barrier after training.

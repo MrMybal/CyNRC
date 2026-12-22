@@ -5,7 +5,7 @@ description: Construct training suffixes, bootstrap their targets and reset afte
 section: Integration
 parent: integration
 order: 14
-revision: 2
+revision: 3
 ---
 
 ## Record path suffixes {#suffixes}
@@ -27,5 +27,7 @@ CPU `resolveAndTrain(records, vertices, stepsOverride)` performs the correspondi
 ## Reset and adapt {#reset}
 
 For moving lights, continue providing representative suffixes so online learning can adapt. Use `resetCache()` when old weights are no longer relevant, such as a scene replacement or a large change in spatial mapping. On Vulkan, supply a valid queue and command pool and synchronize access with the engine.
+
+When the light changes abruptly (a lamp switched, a door opened), call `notifySceneChange(intensity, frames)` on the session. The next `frames` training calls (8 by default) run more optimizer steps (at intensity 1, 8 instead of 2 with Ultra and Balanced, or 1 with Lite) and average the weights over the last few steps only. In a test scene where a lamp lighting 10 % of the space is switched off, 14 % of its light is left in the cache after 4 frames instead of 89 %. Those calls cost more, and the rest of the scene is noisier while they last. Send more suffixes where the light changed if you can. A new call extends a reaction in progress, frozen weights suspend it, and a reset ends it. An explicit `stepsOverride` keeps its number of steps.
 
 `bootstrapMinTrainSteps` delays automatic bootstrap during initial learning. EMA smooths inference weights but can slow reaction to abrupt changes. Tune it together with sample coverage, learning rate and steps per frame, rather than expecting a fixed convergence time.

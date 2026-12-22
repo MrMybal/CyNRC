@@ -5,7 +5,7 @@ description: Choisir le préréglage, la normalisation spatiale, la radiométrie
 section: Guide
 parent: overview
 order: 2
-sourceRevision: 3
+sourceRevision: 4
 ---
 
 ## Préréglages {#presets}
@@ -24,7 +24,7 @@ Créez une configuration avec `NrcConfig::makePreset(preset, sceneMin, sceneMax)
 
 `AabbLinear` convertit la boîte de scène fournie en coordonnées normalisées. Utilisez des bornes adaptées à la géométrie. `SphericalContraction` et `LogContraction` prennent en charge les coordonnées non bornées autour du centre configuré ; définissez un `contractionRadius` positif. Les fonctions C++ `normalizeScenePosition` et Slang `cynrcNormalizePosition` utilisent les mêmes conventions.
 
-`toSpaceParams()` convertit les paramètres spatiaux et radiométriques dans la structure GPU partagée. `setSpaceParams()` met à jour ces valeurs dans une session. Un changement d’interprétation des coordonnées peut rendre les anciens poids inadaptés ; utilisez `resetCache()` lors d’une coupure de scène ou d’un changement majeur.
+`toSpaceParams()` convertit les paramètres spatiaux et radiométriques dans la structure GPU partagée. `setSpaceParams()` met à jour ces valeurs dans une session. Elle renvoie un `Status` : une boîte vide ou non finie, un rayon, un epsilon ou une borne qui n’est pas positif, ou un mode de projection inconnu est refusé, et la session garde ses valeurs précédentes. `validateSpaceParams()` applique les mêmes règles sans session. Un changement d’interprétation des coordonnées peut rendre les anciens poids inadaptés ; utilisez `resetCache()` lors d’une coupure de scène ou d’un changement majeur.
 
 ## Conventions de radiance {#radiometry}
 

@@ -4,7 +4,7 @@ title: Integrate a rendering engine
 description: Create a non-owning Vulkan session and manage its resources and frame lifecycle.
 section: Integration
 order: 10
-revision: 3
+revision: 4
 ---
 
 ## Create the session {#create}
@@ -50,6 +50,8 @@ Each program is looked up in `VkNrcCreateInfo::shaderSource`, then in the contex
 
 `VkNrcCreateInfo` defaults to 262144 queries, 32768 training records, 65536 training vertices and a 1920 × 1080 maximum raster size. Size these fields for the workload you actually record. Inference is fused in CyNNL 0.4: its batch limit costs no scratch storage, so there is no inference chunk size to budget, and query and raster buffers scale with their configured capacities. A raster GI request larger than the configured raster size is refused with a `Status`. Set `maxFramesInFlight` when several frames are recorded before the first one completes, and `pipelineCache` to share a `VkPipelineCache` with the engine. `deviceAddressBuffers` makes the session's buffers reachable by device address ([inline guide](doc:inline#addresses)); `deterministicTraining` asks CyNNL for ordered reductions. `allocatedDeviceMemoryBytes()` reports what the session holds on the device.
 
+`VkNrcCreateInfo::modes` names the modes the engine records: `kNrcModeQueries` (`recordResolveQueries`), `kNrcModeInlineEval` (`recordInlineEval`) and `kNrcModeRasterGi` (`recordRasterGi`). The default, `kNrcModeAll`, keeps them all. A mode left out allocates no buffer and builds no pipeline, and its recording method returns an error. With the default sizes, raster GI takes 166 MB of device memory and the queries 45 MB. Training, `inlineWeights()` and the device data are always available: an engine that evaluates the cache in its own shaders only can pass 0.
+
 These are session capacities, not dynamic growth settings. Recreate the session for larger workloads. Match descriptor ranges, buffer usage flags and shared structure layouts.
 
 ## Record a frame {#frame}
@@ -84,6 +86,6 @@ To compare an image with a reference, the cache must not depend on the frames be
 
 ## Units {#units}
 
-CyNRC has no unit of its own. Positions, the scene box (`NrcConfig::aabbMin` / `aabbMax`, then `NrcSpaceParams`) and distances must share one frame and one unit, whatever they are. A host that renders in camera-relative coordinates (Cyveyl: camera-relative centimetres) gives the box in that frame every frame, with `setSpaceParams` before `recordBeginFrame`. The spread terms (`spreadTerminationC`) are ratios and need no conversion.
+CyNRC has no unit of its own. Positions, the scene box (`NrcConfig::aabbMin` / `aabbMax`, then `NrcSpaceParams`) and distances must share one frame and one unit, whatever they are. A host that renders in camera-relative coordinates (Cyveyl: camera-relative centimetres) gives the box in that frame every frame, with `setSpaceParams` before `recordBeginFrame`; it returns a `Status` and refuses an invalid box. The spread terms (`spreadTerminationC`) are ratios and need no conversion.
 
 See [wavefront](doc:wavefront), [inline](doc:inline), [raster](doc:raster) and [training](doc:training) for the corresponding data contracts.

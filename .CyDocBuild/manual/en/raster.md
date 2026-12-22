@@ -5,7 +5,7 @@ description: Query an indirect-only cache from a G-buffer at full, half or quart
 section: Integration
 parent: integration
 order: 13
-revision: 2
+revision: 3
 ---
 
 ## Prepare inputs {#gbuffer}
@@ -44,4 +44,4 @@ The named slices are host buffers. `indirectOutput` holds `float4[width × heigh
 
 `Full`, `Half` and `Quarter` divide each image dimension by 1, 2 and 4. Quarter resolution therefore uses about one sixteenth as many network queries. Only low-resolution pixels with a valid G-buffer sample reach the network: the query pass compacts them on the GPU and inference is dispatched indirectly, so background or masked pixels cost no MLP work. Lower-resolution modes use depth- and normal-aware bilateral reconstruction in demodulated space, followed by full-resolution albedo remodulation.
 
-`bilateralDepthSigma` defaults to 0.05 and `bilateralNormalPower` to 32. Tune depth sigma for the scale of the supplied linear depths. Inspect geometry edges, thin surfaces and disocclusions; texture detail and geometric detail have different reconstruction limits. Compare against Full when diagnosing artifacts.
+`bilateralDepthSigma` defaults to 0.05 and `bilateralNormalPower` to 32. The depth sigma is a relative difference: the result does not depend on the unit of length. Where no low-resolution sample is similar enough, the pixel takes the valid neighbour that looks most like it, and 0 when there is none. Inspect geometry edges, thin surfaces and disocclusions; texture detail and geometric detail have different reconstruction limits. Compare against Full when diagnosing artifacts.

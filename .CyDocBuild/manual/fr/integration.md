@@ -4,7 +4,7 @@ title: Intégrer un moteur de rendu
 description: Créer une session Vulkan non propriétaire et gérer ses ressources et son cycle par image.
 section: Intégration
 order: 10
-sourceRevision: 3
+sourceRevision: 4
 ---
 
 ## Créer la session {#create}
@@ -50,6 +50,8 @@ Chaque programme est cherché dans `VkNrcCreateInfo::shaderSource`, puis dans `E
 
 Par défaut, `VkNrcCreateInfo` prévoit 262144 requêtes, 32768 enregistrements d’entraînement, 65536 sommets d’entraînement et une résolution raster maximale de 1920 × 1080. Adaptez ces champs à la charge enregistrée. L’inférence est fusionnée dans CyNNL 0.4 : sa limite de lot ne coûte aucun tampon temporaire, il n’y a donc plus de taille de bloc d’inférence à budgéter, et les tampons de requêtes et raster restent proportionnels aux capacités configurées. Une GI raster plus grande que la taille raster configurée est refusée par un `Status`. Définissez `maxFramesInFlight` lorsque plusieurs images sont enregistrées avant la fin de la première, et `pipelineCache` pour partager un `VkPipelineCache` avec le moteur. `deviceAddressBuffers` rend les tampons de la session accessibles par adresse ([guide inline](doc:inline#addresses)) ; `deterministicTraining` demande à CyNNL des réductions ordonnées. `allocatedDeviceMemoryBytes()` indique ce que la session occupe sur le périphérique.
 
+`VkNrcCreateInfo::modes` nomme les modes que le moteur enregistre : `kNrcModeQueries` (`recordResolveQueries`), `kNrcModeInlineEval` (`recordInlineEval`) et `kNrcModeRasterGi` (`recordRasterGi`). La valeur par défaut, `kNrcModeAll`, les garde tous. Un mode laissé de côté n’alloue aucun tampon et ne crée aucun pipeline, et sa méthode d’enregistrement renvoie une erreur. Avec les tailles par défaut, la GI raster occupe 166 Mo de mémoire du périphérique et les requêtes 45 Mo. L’entraînement, `inlineWeights()` et les données de périphérique restent toujours disponibles : un moteur qui évalue le cache uniquement dans ses propres shaders peut passer 0.
+
 Il s’agit des capacités de session, sans agrandissement dynamique. Recréez la session pour une charge supérieure. Faites correspondre les plages de descripteurs, les usages des tampons et la disposition des structures partagées.
 
 ## Enregistrer une image {#frame}
@@ -84,6 +86,6 @@ Pour comparer une image à une référence, le cache ne doit pas dépendre des i
 
 ## Unités {#units}
 
-CyNRC n’a pas d’unité à lui. Les positions, la boîte de la scène (`NrcConfig::aabbMin` / `aabbMax`, puis `NrcSpaceParams`) et les distances doivent partager un même repère et une même unité, quels qu’ils soient. Un hôte qui rend en coordonnées relatives à la caméra (Cyveyl : centimètres relatifs à la caméra) donne la boîte dans ce repère à chaque image, avec `setSpaceParams` avant `recordBeginFrame`. Les termes d’étalement (`spreadTerminationC`) sont des rapports et ne demandent aucune conversion.
+CyNRC n’a pas d’unité à lui. Les positions, la boîte de la scène (`NrcConfig::aabbMin` / `aabbMax`, puis `NrcSpaceParams`) et les distances doivent partager un même repère et une même unité, quels qu’ils soient. Un hôte qui rend en coordonnées relatives à la caméra (Cyveyl : centimètres relatifs à la caméra) donne la boîte dans ce repère à chaque image, avec `setSpaceParams` avant `recordBeginFrame` ; elle renvoie un `Status` et refuse une boîte invalide. Les termes d’étalement (`spreadTerminationC`) sont des rapports et ne demandent aucune conversion.
 
 Les guides [wavefront](doc:wavefront), [inline](doc:inline), [raster](doc:raster) et [entraînement](doc:training) décrivent les contrats de données correspondants.

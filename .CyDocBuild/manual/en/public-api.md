@@ -5,7 +5,7 @@ description: Public headers, core session operations, Vulkan recording and share
 section: Reference
 kind: api
 order: 20
-revision: 3
+revision: 4
 ---
 
 ## CPU session {#cpu}
@@ -41,7 +41,8 @@ This example checks construction and querying; a new model has not learned scene
 | `resolveTrainingTargets(records, vertices, allowBootstrap)` | Returns `ResolvedTrainingData`: 16 floats per input and 3 per target, with sample counts |
 | `resolveAndTrain(records, vertices, stepsOverride)` | Runs optimization and returns sample, bootstrap, step and loss statistics |
 | `resetCache(newSeed)` | Reinitializes weights and counters; zero uses the configured seed; returns `Status` |
-| `setSpaceParams(params)` | Updates shared spatial and radiometric settings |
+| `setSpaceParams(params)` | Updates shared spatial and radiometric settings; returns `Status` and keeps the old ones when they are invalid |
+| `notifySceneChange(intensity, frames)` / `sceneReaction()` | Makes the next training calls forget the old light faster ([training](doc:training#reset)); returns `Status` |
 
 ## Vulkan session {#vulkan}
 
@@ -64,6 +65,9 @@ Include `cynrc/vk/session.hpp`. `VkNrcSession::create(const VkContext&, const Vk
 | `recordTrainStateReadback(cmd, dst)` | Copies the CyNNL train state (`kTrainStateBytes`) for `VkNetwork::decodeTrainState` |
 | `setWeightsFrozen(frozen)` / `weightsFrozen()` | Inference only: `recordTrain` leaves weights, EMA and optimizer state untouched |
 | `deviceData(useEma)` / `deviceDataAddress()` / `deviceDataBuffer()` | The `NrcDeviceData` block (sessions created with `deviceAddressBuffers`) |
+| `setSpaceParams(params)` | Same contract as the CPU session; call it before `recordBeginFrame` |
+| `notifySceneChange(intensity, frames)` / `sceneReaction()` | Same contract as the CPU session; counts `recordTrain` calls |
+| `modes()` | The modes the session was created with (`VkNrcCreateInfo::modes`) |
 | `activeInferBackend()` / `activeTrainBackend()` | CyNNL backends in use (`cynnl::executionBackendName`) |
 | `allocatedDeviceMemoryBytes()` | Device memory held by the session and its network |
 | `readLastLoss(queue, pool)` | Reads the last loss as `Result<float>`; synchronous |

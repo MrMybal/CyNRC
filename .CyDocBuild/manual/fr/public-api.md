@@ -5,7 +5,7 @@ description: En-têtes publics, opérations de session CPU, enregistrement Vulka
 section: Référence
 kind: api
 order: 20
-sourceRevision: 3
+sourceRevision: 4
 ---
 
 ## Session CPU {#cpu}
@@ -41,7 +41,8 @@ Cet exemple vérifie la construction et l’interrogation ; un nouveau modèle n
 | `resolveTrainingTargets(records, vertices, allowBootstrap)` | Renvoie `ResolvedTrainingData` : 16 flottants par entrée et 3 par cible, avec les compteurs d’échantillons |
 | `resolveAndTrain(records, vertices, stepsOverride)` | Optimise et renvoie les statistiques d’échantillons, d’amorçage, d’étapes et de perte |
 | `resetCache(newSeed)` | Réinitialise les poids et compteurs ; zéro utilise la graine configurée ; renvoie `Status` |
-| `setSpaceParams(params)` | Met à jour les paramètres spatiaux et radiométriques partagés |
+| `setSpaceParams(params)` | Met à jour les paramètres spatiaux et radiométriques partagés ; renvoie `Status` et garde les anciens s’ils sont invalides |
+| `notifySceneChange(intensity, frames)` / `sceneReaction()` | Fait oublier plus vite l’ancienne lumière aux prochains appels d’entraînement ([entraînement](doc:training#reset)) ; renvoie `Status` |
 
 ## Session Vulkan {#vulkan}
 
@@ -64,6 +65,9 @@ Incluez `cynrc/vk/session.hpp`. `VkNrcSession::create(const VkContext&, const Vk
 | `recordTrainStateReadback(cmd, dst)` | Copie l’état d’entraînement CyNNL (`kTrainStateBytes`) pour `VkNetwork::decodeTrainState` |
 | `setWeightsFrozen(frozen)` / `weightsFrozen()` | Inférence seule : `recordTrain` laisse intacts poids, EMA et état de l’optimiseur |
 | `deviceData(useEma)` / `deviceDataAddress()` / `deviceDataBuffer()` | Le bloc `NrcDeviceData` (sessions créées avec `deviceAddressBuffers`) |
+| `setSpaceParams(params)` | Même contrat que la session CPU ; à appeler avant `recordBeginFrame` |
+| `notifySceneChange(intensity, frames)` / `sceneReaction()` | Même contrat que la session CPU ; compte les appels à `recordTrain` |
+| `modes()` | Les modes avec lesquels la session a été créée (`VkNrcCreateInfo::modes`) |
 | `activeInferBackend()` / `activeTrainBackend()` | Moteurs d’exécution CyNNL utilisés (`cynnl::executionBackendName`) |
 | `allocatedDeviceMemoryBytes()` | Mémoire du périphérique occupée par la session et son réseau |
 | `readLastLoss(queue, pool)` | Lit la dernière perte sous forme de `Result<float>` ; synchrone |

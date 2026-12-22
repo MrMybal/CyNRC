@@ -58,7 +58,7 @@ slangc shaders/kernels/<source> -target spirv -stage compute -entry <entry point
 
 | SPIR-V | Source (`shaders/kernels/`) | Entry point | Profile | Options | Storage buffers / push constants |
 |---|---|---|---|---|---|
-| `cynrc_indirect_dispatch.spv` | `indirect_dispatch.slang` | `mainBuildIndirectDispatch` | `spirv_1_5` | — | 2 / 16 B |
+| `cynrc_indirect_dispatch.spv` | `indirect_dispatch.slang` | `mainBuildIndirectDispatch` | `spirv_1_5` | — | 2 / 20 B |
 | `cynrc_prepare_queries.spv` | `prepare_queries.slang` | `mainPrepareQueries` | `spirv_1_5` | — | 3 / 64 B |
 | `cynrc_composite_queries.spv` | `composite_queries.slang` | `mainCompositeQueries` | `spirv_1_5` | — | 4 / 64 B |
 | `cynrc_prepare_bootstrap.spv` | `prepare_bootstrap.slang` | `mainPrepareBootstrap` | `spirv_1_5` | — | 8 / 64 B |

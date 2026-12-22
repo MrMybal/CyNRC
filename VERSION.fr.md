@@ -23,6 +23,12 @@ Distribution des sources. Cette version identifie la bibliothèque C++ dans `CMa
 - Le noyau inline a 11 liaisons (une source, `cynrc_inline_eval` et `cynrc_inline_eval_coopvec`) ; le rendu Cornell Box a ses propres cibles (`cynrc_cornell`, `cynrc_cornell_vk`).
 - doctest est dans `third_party/` : la configuration ne télécharge rien.
 
+## Non publié
+
+Corrections de l’audit du 22 décembre 2026.
+
+- **B1, les gros envois respectent le nombre de groupes de l’appareil.** Avec une requête par pixel en 4K, `recordResolveQueries` demandait 129 600 groupes dans une seule direction, alors que Vulkan n’en garantit que 65 535. Les envois indirects des requêtes et des données d’entraînement sont maintenant repliés sur deux directions, comme dans CyNNL. `recordInlineEval` avait le défaut inverse : son envoi était replié, mais son shader ignorait la seconde direction ; sur un tel appareil, les échantillons au-delà de 4,2 millions n’étaient jamais évalués. Résultats inchangés sur les appareils sans cette limite. `cynrc_indirect_dispatch` prend 20 octets de constantes au lieu de 16 : un hôte qui compile ou livre lui-même le SPIR-V de CyNRC doit le recompiler.
+
 ## Limites actuelles
 
 - CyNNL 0.4.0 ou plus récent est obligatoire, en dépôt source voisin (par défaut) ou en paquet installé (`CYNRC_USE_INSTALLED_CYNNL=ON`). CyNRC ne fournit pas encore lui-même de paquet install/export.

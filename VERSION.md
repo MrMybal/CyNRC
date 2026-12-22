@@ -23,6 +23,12 @@ Source distribution. This version identifies the C++ library in `CMakeLists.txt`
 - The inline kernel has 11 bindings (one source, `cynrc_inline_eval` and `cynrc_inline_eval_coopvec`); the Cornell Box renderer moved to its own targets (`cynrc_cornell`, `cynrc_cornell_vk`).
 - doctest is in `third_party/`: configuring downloads nothing.
 
+## Unreleased
+
+Corrections of the audit of 2026-12-22.
+
+- **B1, large dispatches stay within the group count of the device.** With one query per pixel in 4K, `recordResolveQueries` asked for 129,600 groups in one direction, and Vulkan guarantees 65,535 only. The indirect dispatches of the queries and of the training records are now folded into two directions, as in CyNNL. `recordInlineEval` had the opposite defect: its dispatch was folded, but its shader ignored the second direction, so on such a device the samples past 4.2 million were never evaluated. Same results as before on devices without this limit. `cynrc_indirect_dispatch` takes 20 bytes of push constants instead of 16: a host that builds or ships CyNRC's SPIR-V itself must rebuild it.
+
 ## Current limitations
 
 - CyNNL 0.4.0 or later is required, as a sibling source checkout (default) or an installed package (`CYNRC_USE_INSTALLED_CYNNL=ON`). CyNRC itself does not yet provide an install/export package.

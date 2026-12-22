@@ -37,7 +37,9 @@ struct IndirectDispatchPC {
     uint32_t workgroupSize;
     uint32_t countOffsetU32;
     uint32_t dstOffsetU32;
+    uint32_t maxGroupsX;
 };
+static_assert(sizeof(IndirectDispatchPC) == 20);
 
 struct PrepareQueriesPC {
     NrcSpaceParams space;
@@ -249,6 +251,7 @@ struct VkNrcSession::Impl : cynnl::HostAllocated {
         pc.workgroupSize = wgSize;
         pc.countOffsetU32 = 0u;
         pc.dstOffsetU32 = dstSlotByteOffset / 4u;
+        pc.maxGroupsX = cynnl::vk::effectiveMaxGroupCountX(ctx.limits());
         CYNRC_TRY(bind(kIndirect, cmd, bufs, &pc, sizeof(pc), BindingHint::Static));
         kIndirect.dispatch(cmd, 1u);
         return Status::success();

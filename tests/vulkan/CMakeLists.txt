@@ -36,6 +36,7 @@ add_executable(cynrc-tests-vulkan
     test_gpu_parity.cpp
     test_cornell_gpu.cpp
     test_cynnl04.cpp
+    test_session_limits.cpp
     "${CYNRC_TEST_SHADER_DIR}/cynrc_test_device_data_eval_spv.hpp"
     "${CYNRC_TEST_SHADER_DIR}/cynrc_test_device_data_eval_coopvec_spv.hpp"
 )

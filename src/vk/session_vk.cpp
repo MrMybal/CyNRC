@@ -635,7 +635,8 @@ Status VkNrcSession::Impl::recordResolveTraining(VkCommandBuffer cmd, bool allow
     const auto& tbl = ctx.table();
     writeTs(profiler, cmd, tsBaseIdx + 0u);
 
-    // Zero internal training counters
+    // Zero the internal training counters, after any earlier use of them in this command buffer.
+    ctx.barrierAllComputeTransfer(cmd);
     tbl.vkCmdFillBuffer(cmd, bootCountBuf.handle(), 0u, 16u, 0u);
     tbl.vkCmdFillBuffer(cmd, trainSampleCountBuf.handle(), 0u, 16u, 0u);
     ctx.barrierTransferToCompute(cmd);

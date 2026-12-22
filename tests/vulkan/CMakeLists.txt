@@ -35,6 +35,7 @@ add_executable(cynrc-tests-vulkan
     vk_test_harness.cpp
     test_gpu_parity.cpp
     test_cornell_gpu.cpp
+    test_command_order.cpp
     test_cynnl04.cpp
     test_raster_upsample.cpp
     test_scene_change.cpp

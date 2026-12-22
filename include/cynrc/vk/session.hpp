@@ -51,8 +51,19 @@ enum class RasterGiResolution : uint8_t {
     Quarter = 4u
 };
 
+// Modes a session records (VkNrcCreateInfo::modes). A mode left out costs nothing: its buffers are not
+// allocated, its pipelines not built, its capacities neither checked nor used, and its record* function
+// returns an error. Online training, inlineWeights() and the device data are always available: a host that
+// evaluates the cache in its own shaders only needs no mode at all (0).
+inline constexpr uint32_t kNrcModeQueries = 1u << 0u;    // Mode 1: recordResolveQueries
+inline constexpr uint32_t kNrcModeInlineEval = 1u << 1u; // Mode 2: the built-in kernels of recordInlineEval
+inline constexpr uint32_t kNrcModeRasterGi = 1u << 2u;   // Mode 3: recordRasterGi
+inline constexpr uint32_t kNrcModeAll = kNrcModeQueries | kNrcModeInlineEval | kNrcModeRasterGi;
+
 struct VkNrcCreateInfo {
     NrcConfig config;
+    uint32_t modes = kNrcModeAll;         // kNrcMode* flags; with the default sizes, raster GI takes
+                                          // 166 MB and the queries 45 MB of device memory
     uint32_t maxQueries = 262144u;        // Capacity of NrcQuery buffer (Mode 1 Wavefront PT)
     uint32_t maxTrainRecords = 32768u;    // Max training suffixes per frame (~2% of pixels)
     uint32_t maxTrainVertices = 65536u;   // Max training vertices per frame
@@ -117,7 +128,7 @@ struct InlineWeightBuffers {
 struct NrcDeviceData {
     cynnl::vk::InlineEvalDesc desc;          // the cache network (EMA weights when enabled)
     NrcSpaceParams space;                    // spaceParams() when the block was written
-    uint32_t maxQueries = 0u;
+    uint32_t maxQueries = 0u;                // 0 without kNrcModeQueries
     uint32_t maxTrainRecords = 0u;
     uint32_t maxTrainVertices = 0u;
     uint32_t flags = 0u;                     // reserved (0)
@@ -159,7 +170,9 @@ public:
     // transfer -> all-commands barrier, so host shaders of every stage see both.
     void recordBeginFrame(VkCommandBuffer cmd);
 
-    // Buffers populated by the host engine's Path Tracer / RayGen using cynrc.slang helpers
+    // Buffers populated by the host engine's Path Tracer / RayGen using cynrc.slang helpers. Without
+    // kNrcModeQueries, queryBuffer() is an empty slice and NrcDeviceData::maxQueries is 0, so
+    // cynrcAppendQueryAt appends nothing.
     [[nodiscard]] cynnl::vk::BufferSlice queryBuffer() const noexcept;
     [[nodiscard]] cynnl::vk::BufferSlice queryCountBuffer() const noexcept;
     [[nodiscard]] cynnl::vk::BufferSlice trainRecordBuffer() const noexcept;
@@ -293,6 +306,7 @@ public:
     [[nodiscard]] const cynnl::vk::VkNetwork& network() const noexcept;
     [[nodiscard]] const NrcConfig& config() const noexcept;
     [[nodiscard]] const NrcSpaceParams& spaceParams() const noexcept;
+    [[nodiscard]] uint32_t modes() const noexcept; // kNrcMode* flags of the session
     [[nodiscard]] uint64_t frameIndex() const noexcept;
     // True when recordInlineEval(preferCoopVec) / cynrcEvalInlineCoopVec can run: VK_NV_cooperative_vector,
     // a configuration the CoopVec evaluator accepts, and CoopVec buffers that follow training.

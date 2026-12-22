@@ -177,10 +177,11 @@ struct VkNrcSession::Impl : cynnl::HostAllocated {
     cynnl::vk::GatherKernel gather;
     cynnl::vk::DescriptorArena arena; // only without VK_KHR_push_descriptor
 
-    uint32_t maxQueries = 0u;
+    uint32_t modes = 0u;              // kNrcMode* flags
+    uint32_t maxQueries = 0u;         // 0 without kNrcModeQueries
     uint32_t maxTrainRecords = 0u;
     uint32_t maxTrainVertices = 0u;
-    uint32_t maxRasterPixels = 0u;
+    uint32_t maxRasterPixels = 0u;    // 0 without kNrcModeRasterGi
     uint32_t maxFramesInFlight = 0u;
 
     uint64_t frameIndex = 0ull;
@@ -198,7 +199,7 @@ struct VkNrcSession::Impl : cynnl::HostAllocated {
     ComputeKernel kInlineCoopVec;
     bool supportsInlineCoopVec = false;
 
-    // Mode 1 Wavefront PT buffers
+    // Mode 1 Wavefront PT buffers (kNrcModeQueries; the count always exists, host shaders may append)
     cynnl::vk::GpuBuffer queryBuf;
     cynnl::vk::GpuBuffer queryCountBuf;
     cynnl::vk::GpuBuffer queryInBuf;
@@ -220,7 +221,7 @@ struct VkNrcSession::Impl : cynnl::HostAllocated {
     cynnl::vk::GpuBuffer batchTgtBuf;
     cynnl::vk::GpuBuffer batchCountBuf;
 
-    // Mode 3 Raster GI buffers
+    // Mode 3 Raster GI buffers (kNrcModeRasterGi)
     cynnl::vk::GpuBuffer rasterInBuf;
     cynnl::vk::GpuBuffer rasterPredBuf;
     cynnl::vk::GpuBuffer rasterSlotBuf;  // low-res pixel -> compacted row (raster GI)
@@ -241,6 +242,14 @@ struct VkNrcSession::Impl : cynnl::HostAllocated {
     Status bind(ComputeKernel& k, VkCommandBuffer cmd, std::span<const BufferSlice> bufs,
                 const void* pc, uint32_t pcBytes, BindingHint hint) {
         return k.bind(cmd, bufs, pc, pcBytes, arena.valid() ? &arena : nullptr, hint);
+    }
+
+    Status requireMode(uint32_t mode, const char* function, const char* flag) const {
+        if ((modes & mode) != 0u) {
+            return Status::success();
+        }
+        return Status::error(StatusCode::InvalidArgument, std::string("CyNRC: ") + function + " needs " + flag +
+                                                              " in VkNrcCreateInfo::modes");
     }
 
     Status recordBuildIndirect(VkCommandBuffer cmd, BufferSlice countBuf, uint32_t maxItems,
@@ -319,16 +328,25 @@ Result<VkNrcSession> VkNrcSession::create(const cynnl::vk::VkContext& ctx, const
                              "CyNRC: deviceAddressBuffers needs bufferDeviceAddress and shaderInt64 on the device");
     }
 
+    if ((info.modes & ~kNrcModeAll) != 0u) {
+        return Status::error(StatusCode::InvalidArgument, "CyNRC: unknown flag in VkNrcCreateInfo::modes");
+    }
+    const bool useQueries = (info.modes & kNrcModeQueries) != 0u;
+    const bool useInlineEval = (info.modes & kNrcModeInlineEval) != 0u;
+    const bool useRasterGi = (info.modes & kNrcModeRasterGi) != 0u;
+
+    // The capacity of a mode left out is 0: it takes no part in the checks and limits below.
     const cynnl::NetworkConfig netCfg = buildCynnlNetworkConfig(info.config);
-    const uint32_t maxQ = std::max(64u, info.maxQueries);
+    const uint32_t maxQ = useQueries ? std::max(64u, info.maxQueries) : 0u;
     const uint32_t maxRec = std::max(64u, info.maxTrainRecords);
     const uint32_t maxVtx = std::max(maxRec, info.maxTrainVertices);
-    const uint64_t rasterPx = static_cast<uint64_t>(info.maxRasterWidth) * info.maxRasterHeight;
+    const uint64_t rasterPx =
+        useRasterGi ? std::max<uint64_t>(64u, static_cast<uint64_t>(info.maxRasterWidth) * info.maxRasterHeight) : 0u;
     if (rasterPx > UINT32_MAX) {
         return Status::error(StatusCode::InvalidArgument,
                              "CyNRC: maxRasterWidth * maxRasterHeight exceeds 2^32 - 1 pixels");
     }
-    const uint32_t maxRasterPx = std::max(64u, static_cast<uint32_t>(rasterPx));
+    const uint32_t maxRasterPx = static_cast<uint32_t>(rasterPx);
 
     // Every buffer below is bound whole to a storage descriptor: it must fit maxStorageBufferRange
     // (2^27 bytes guaranteed by Vulkan, usually 2^32 - 1 on desktop GPUs).
@@ -372,6 +390,7 @@ Result<VkNrcSession> VkNrcSession::create(const cynnl::vk::VkContext& ctx, const
     impl->ctx = ctx;
     impl->cfg = info.config;
     impl->space = info.config.toSpaceParams();
+    impl->modes = info.modes;
     impl->maxQueries = maxQ;
     impl->maxTrainRecords = maxRec;
     impl->maxTrainVertices = maxVtx;
@@ -404,13 +423,19 @@ Result<VkNrcSession> VkNrcSession::create(const cynnl::vk::VkContext& ctx, const
         return Status::success();
     };
     CYNRC_TRY(mk(impl->kIndirect, "cynrc_indirect_dispatch", 2u, sizeof(IndirectDispatchPC)));
-    CYNRC_TRY(mk(impl->kPrepareQueries, "cynrc_prepare_queries", 3u, sizeof(PrepareQueriesPC)));
-    CYNRC_TRY(mk(impl->kCompositeQueries, "cynrc_composite_queries", 4u, sizeof(CompositeQueriesPC)));
+    if (useQueries) {
+        CYNRC_TRY(mk(impl->kPrepareQueries, "cynrc_prepare_queries", 3u, sizeof(PrepareQueriesPC)));
+        CYNRC_TRY(mk(impl->kCompositeQueries, "cynrc_composite_queries", 4u, sizeof(CompositeQueriesPC)));
+    }
     CYNRC_TRY(mk(impl->kPrepareBootstrap, "cynrc_prepare_bootstrap", 8u, sizeof(PrepareBootstrapPC)));
     CYNRC_TRY(mk(impl->kResolveTraining, "cynrc_resolve_training", 9u, sizeof(ResolveTrainingPC)));
-    CYNRC_TRY(mk(impl->kRasterGiQuery, "cynrc_raster_gi_query", 7u, sizeof(RasterGiQueryPC)));
-    CYNRC_TRY(mk(impl->kRasterGiUpsample, "cynrc_raster_gi_upsample", 6u, sizeof(RasterGiUpsamplePC)));
-    CYNRC_TRY(mk(impl->kInlineFp16, "cynrc_inline_eval", kInlineEvalBuffers, sizeof(InlineEvalPC)));
+    if (useRasterGi) {
+        CYNRC_TRY(mk(impl->kRasterGiQuery, "cynrc_raster_gi_query", 7u, sizeof(RasterGiQueryPC)));
+        CYNRC_TRY(mk(impl->kRasterGiUpsample, "cynrc_raster_gi_upsample", 6u, sizeof(RasterGiUpsamplePC)));
+    }
+    if (useInlineEval) {
+        CYNRC_TRY(mk(impl->kInlineFp16, "cynrc_inline_eval", kInlineEvalBuffers, sizeof(InlineEvalPC)));
+    }
 
     // Mode 2: descriptors of the live CyNNL buffers (EMA and raw weights)
     auto descEma = cynnl::vk::InlineEvalDescBuffer::create(ctx, impl->network, /*useEma=*/true);
@@ -424,10 +449,10 @@ Result<VkNrcSession> VkNrcSession::create(const cynnl::vk::VkContext& ctx, const
     const bool coopVecLive = (impl->inlineDescEma.desc().flags & cynnl::vk::kInlineFlagCoopVecLive) != 0u;
     if (compat.coopVec.supported && coopVecLive) {
         // Optional program: without its SPIR-V (or a pipeline) the CoopVec inline path is disabled.
-        if (auto st = mk(impl->kInlineCoopVec, "cynrc_inline_eval_coopvec", kInlineEvalBuffers, sizeof(InlineEvalPC));
-            st.ok()) {
-            impl->supportsInlineCoopVec = true;
-        }
+        // Without kNrcModeInlineEval nothing is built: the answer is for the host's own shaders.
+        impl->supportsInlineCoopVec =
+            !useInlineEval ||
+            mk(impl->kInlineCoopVec, "cynrc_inline_eval_coopvec", kInlineEvalBuffers, sizeof(InlineEvalPC)).ok();
     }
 
     // Persistent DEVICE_LOCAL buffers
@@ -446,11 +471,14 @@ Result<VkNrcSession> VkNrcSession::create(const cynnl::vk::VkContext& ctx, const
     const VkDeviceSize outStride = kNrcOutputDim * sizeof(float);
     const uint32_t batch = info.config.trainBatchSize;
 
-    // Mode 1 buffers (written by the host's shaders: device addresses when asked)
-    CYNRC_TRY(allocDev(impl->queryBuf, static_cast<VkDeviceSize>(maxQ) * sizeof(NrcQuery), kAddress));
+    // Mode 1 buffers (written by the host's shaders: device addresses when asked). The counter stays without
+    // the mode: recordBeginFrame clears it and cynrcAppendQueryAt may add to it.
     CYNRC_TRY(allocDev(impl->queryCountBuf, 16u, kAddress));
-    CYNRC_TRY(allocDev(impl->queryInBuf, maxQ * inStride));
-    CYNRC_TRY(allocDev(impl->queryPredBuf, maxQ * outStride));
+    if (useQueries) {
+        CYNRC_TRY(allocDev(impl->queryBuf, static_cast<VkDeviceSize>(maxQ) * sizeof(NrcQuery), kAddress));
+        CYNRC_TRY(allocDev(impl->queryInBuf, maxQ * inStride));
+        CYNRC_TRY(allocDev(impl->queryPredBuf, maxQ * outStride));
+    }
 
     // Self-training buffers
     CYNRC_TRY(allocDev(impl->trainRecordBuf, static_cast<VkDeviceSize>(maxRec) * sizeof(NrcTrainRecord), kAddress));
@@ -469,10 +497,12 @@ Result<VkNrcSession> VkNrcSession::create(const cynnl::vk::VkContext& ctx, const
     CYNRC_TRY(allocDev(impl->batchCountBuf, 16u));
 
     // Mode 3 Raster GI buffers
-    CYNRC_TRY(allocDev(impl->rasterInBuf, maxRasterPx * inStride));
-    CYNRC_TRY(allocDev(impl->rasterPredBuf, maxRasterPx * outStride));
-    CYNRC_TRY(allocDev(impl->rasterSlotBuf, static_cast<VkDeviceSize>(maxRasterPx) * sizeof(uint32_t)));
-    CYNRC_TRY(allocDev(impl->rasterCountBuf, 16u));
+    if (useRasterGi) {
+        CYNRC_TRY(allocDev(impl->rasterInBuf, maxRasterPx * inStride));
+        CYNRC_TRY(allocDev(impl->rasterPredBuf, maxRasterPx * outStride));
+        CYNRC_TRY(allocDev(impl->rasterSlotBuf, static_cast<VkDeviceSize>(maxRasterPx) * sizeof(uint32_t)));
+        CYNRC_TRY(allocDev(impl->rasterCountBuf, 16u));
+    }
 
     // Indirect dispatch commands
     CYNRC_TRY(allocDev(impl->indirectCmdBuf, 64u, VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT));
@@ -543,6 +573,7 @@ Status VkNrcSession::recordResolveQueries(VkCommandBuffer cmd,
                                           cynnl::vk::VkTimestampProfiler* profiler,
                                           uint32_t tsBaseIdx) {
     auto& im = *impl_;
+    CYNRC_TRY(im.requireMode(kNrcModeQueries, "recordResolveQueries", "kNrcModeQueries"));
     const auto& tbl = im.ctx.table();
     im.writeTs(profiler, cmd, tsBaseIdx + 0u);
 
@@ -713,10 +744,11 @@ Status VkNrcSession::recordInlineEval(VkCommandBuffer cmd,
                                       uint32_t sampleCount,
                                       bool preferCoopVec,
                                       bool useEma) {
+    auto& im = *impl_;
+    CYNRC_TRY(im.requireMode(kNrcModeInlineEval, "recordInlineEval", "kNrcModeInlineEval"));
     if (sampleCount == 0u) {
         return Status::success();
     }
-    auto& im = *impl_;
     const InlineWeightBuffers w = inlineWeights(useEma);
     const bool coopVec = preferCoopVec && im.supportsInlineCoopVec;
 
@@ -756,10 +788,11 @@ Status VkNrcSession::recordRasterGi(VkCommandBuffer cmd,
                                     bool useEma,
                                     cynnl::vk::VkTimestampProfiler* profiler,
                                     uint32_t tsBaseIdx) {
+    auto& im = *impl_;
+    CYNRC_TRY(im.requireMode(kNrcModeRasterGi, "recordRasterGi", "kNrcModeRasterGi"));
     if (gbuf.width == 0u || gbuf.height == 0u) {
         return Status::success();
     }
-    auto& im = *impl_;
     const uint32_t div = std::max<uint32_t>(1u, static_cast<uint32_t>(gbuf.resolution));
     const uint32_t lowW = (gbuf.width + div - 1u) / div;
     const uint32_t lowH = (gbuf.height + div - 1u) / div;
@@ -911,6 +944,7 @@ Status VkNrcSession::setSpaceParams(const NrcSpaceParams& params) {
 const cynnl::vk::VkNetwork& VkNrcSession::network() const noexcept { return impl_->network; }
 const NrcConfig& VkNrcSession::config() const noexcept { return impl_->cfg; }
 const NrcSpaceParams& VkNrcSession::spaceParams() const noexcept { return impl_->space; }
+uint32_t VkNrcSession::modes() const noexcept { return impl_->modes; }
 uint64_t VkNrcSession::frameIndex() const noexcept { return impl_->frameIndex; }
 bool VkNrcSession::supportsInlineCoopVec() const noexcept { return impl_->supportsInlineCoopVec; }
 cynnl::ExecutionBackend VkNrcSession::activeInferBackend() const noexcept { return impl_->network.activeInferBackend(); }

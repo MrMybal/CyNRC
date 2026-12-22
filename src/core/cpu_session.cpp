@@ -35,8 +35,12 @@ Result<CpuNrcSession> CpuNrcSession::create(const NrcConfig& cfg) {
     return session;
 }
 
-void CpuNrcSession::setSpaceParams(const NrcSpaceParams& params) noexcept {
+Status CpuNrcSession::setSpaceParams(const NrcSpaceParams& params) {
+    if (Status st = validateSpaceParams(params); !st.ok()) {
+        return st;
+    }
     space_ = params;
+    return Status::success();
 }
 
 Status CpuNrcSession::resetCache(uint64_t newSeed) {

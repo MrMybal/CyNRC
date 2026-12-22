@@ -28,6 +28,7 @@ Source distribution. This version identifies the C++ library in `CMakeLists.txt`
 Corrections of the audit of 2026-12-22.
 
 - **B1, large dispatches stay within the group count of the device.** With one query per pixel in 4K, `recordResolveQueries` asked for 129,600 groups in one direction, and Vulkan guarantees 65,535 only. The indirect dispatches of the queries and of the training records are now folded into two directions, as in CyNNL. `recordInlineEval` had the opposite defect: its dispatch was folded, but its shader ignored the second direction, so on such a device the samples past 4.2 million were never evaluated. Same results as before on devices without this limit. `cynrc_indirect_dispatch` takes 20 bytes of push constants instead of 16: a host that builds or ships CyNRC's SPIR-V itself must rebuild it.
+- **B4, invalid space parameters are refused.** `setSpaceParams` took a NaN, empty or inverted scene box without an error, and the cache was silently wrong. It now applies the rules of `create()` and returns a `Status`; on an error the session keeps its parameters. The rules also refuse a box whose size overflows a float and an unknown mapping mode. `VkNrcSession::create` refuses a raster size of more than 2^32 - 1 pixels, which used to wrap to a small buffer, and CyNNL older than 0.4.0 no longer compiles. **API:** `CpuNrcSession::setSpaceParams` and `VkNrcSession::setSpaceParams` return `Status` instead of `void` and are no longer `noexcept`; calls that ignore the result still compile. Added: `validateSpaceParams()`.
 
 ## Current limitations
 

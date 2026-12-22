@@ -323,7 +323,12 @@ Result<VkNrcSession> VkNrcSession::create(const cynnl::vk::VkContext& ctx, const
     const uint32_t maxQ = std::max(64u, info.maxQueries);
     const uint32_t maxRec = std::max(64u, info.maxTrainRecords);
     const uint32_t maxVtx = std::max(maxRec, info.maxTrainVertices);
-    const uint32_t maxRasterPx = std::max(64u, info.maxRasterWidth * info.maxRasterHeight);
+    const uint64_t rasterPx = static_cast<uint64_t>(info.maxRasterWidth) * info.maxRasterHeight;
+    if (rasterPx > UINT32_MAX) {
+        return Status::error(StatusCode::InvalidArgument,
+                             "CyNRC: maxRasterWidth * maxRasterHeight exceeds 2^32 - 1 pixels");
+    }
+    const uint32_t maxRasterPx = std::max(64u, static_cast<uint32_t>(rasterPx));
 
     // Every buffer below is bound whole to a storage descriptor: it must fit maxStorageBufferRange
     // (2^27 bytes guaranteed by Vulkan, usually 2^32 - 1 on desktop GPUs).
@@ -897,8 +902,10 @@ cynnl::vk::BufferSlice VkNrcSession::deviceDataBuffer() const noexcept {
 }
 bool VkNrcSession::deviceAddressBuffersEnabled() const noexcept { return impl_->deviceAddresses; }
 
-void VkNrcSession::setSpaceParams(const NrcSpaceParams& params) noexcept {
+Status VkNrcSession::setSpaceParams(const NrcSpaceParams& params) {
+    CYNRC_TRY(validateSpaceParams(params));
     impl_->space = params;
+    return Status::success();
 }
 
 const cynnl::vk::VkNetwork& VkNrcSession::network() const noexcept { return impl_->network; }

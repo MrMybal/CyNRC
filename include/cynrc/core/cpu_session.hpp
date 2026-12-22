@@ -75,8 +75,9 @@ public:
     // Clean cache reset (scene cut / camera teleportation)
     Status resetCache(uint64_t newSeed = 0ull);
 
-    // Update scene space parameters dynamically (e.g. moving AABB)
-    void setSpaceParams(const NrcSpaceParams& params) noexcept;
+    // Update scene space parameters dynamically (e.g. moving AABB). Parameters that validateSpaceParams
+    // refuses return its error and leave the session unchanged.
+    Status setSpaceParams(const NrcSpaceParams& params);
 
     [[nodiscard]] cynnl::CpuNetwork& network() noexcept { return network_; }
     [[nodiscard]] const cynnl::CpuNetwork& network() const noexcept { return network_; }

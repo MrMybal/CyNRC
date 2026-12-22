@@ -1,10 +1,11 @@
 // Copyright (c) 2026 CyNRC Contributors
 // SPDX-License-Identifier: MIT
 //
-// Limits of a session: dispatches larger than maxComputeWorkGroupCount (B1).
+// Limits of a session: dispatches larger than maxComputeWorkGroupCount (B1), refused parameters (B4).
 
 #include <doctest/doctest.h>
 
+#include "../bad_space_params.hpp"
 #include "cynnl/vk/compute_kernel.hpp"
 #include "cynrc/core/cpu_session.hpp"
 #include "cynrc/vk/session.hpp"
@@ -14,6 +15,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstring>
 #include <string>
 #include <vector>
 
@@ -213,4 +215,35 @@ TEST_CASE("B1: folded dispatches reach every query, sample and training record")
     }
     CHECK(wrongWavefront == 0u);
     CHECK(wrongInline == 0u);
+}
+
+TEST_CASE("B4: a Vulkan session refuses invalid space parameters and keeps its own") {
+    auto& h = VkTestHarness::shared();
+    REQUIRE_MESSAGE(h.ok(), h.initError());
+    auto sess = VkNrcSession::create(h.ctx(), limitsCreateInfo(limitsConfig())).value();
+    const NrcSpaceParams good = sess.spaceParams();
+    cynrc::test::forEachBadSpaceParams(good, [&](const std::string& name, const NrcSpaceParams& bad) {
+        INFO(name);
+        const Status st = sess.setSpaceParams(bad);
+        CHECK(st.code == StatusCode::InvalidArgument);
+        CHECK_FALSE(st.message.empty());
+        CHECK(std::memcmp(&sess.spaceParams(), &good, sizeof(good)) == 0);
+    });
+
+    NrcSpaceParams moved = good;
+    moved.aabbMin[0] -= 100.0f;
+    moved.aabbMax[0] -= 100.0f;
+    CHECK(sess.setSpaceParams(moved).ok());
+    CHECK(std::memcmp(&sess.spaceParams(), &moved, sizeof(moved)) == 0);
+}
+
+TEST_CASE("B4: a raster size whose pixel count does not fit 32 bits is refused") {
+    auto& h = VkTestHarness::shared();
+    REQUIRE_MESSAGE(h.ok(), h.initError());
+    VkNrcCreateInfo vci = limitsCreateInfo(limitsConfig());
+    vci.maxRasterWidth = 65536u; // 65,536 x 65,537 = 65,536 modulo 2^32
+    vci.maxRasterHeight = 65537u;
+    const auto sess = VkNrcSession::create(h.ctx(), vci);
+    REQUIRE_FALSE(sess.ok());
+    CHECK(sess.status().code == StatusCode::InvalidArgument);
 }

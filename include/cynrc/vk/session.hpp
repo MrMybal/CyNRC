@@ -285,7 +285,9 @@ public:
     Result<cynnl::vk::VkNetwork::TrainState> readTrainState(VkQueue queue, VkCommandPool pool) const;
 
     // Applies to the command buffers recorded afterwards (recordBeginFrame rewrites NrcDeviceData).
-    void setSpaceParams(const NrcSpaceParams& params) noexcept;
+    // Parameters that validateSpaceParams refuses (NaN, empty or inverted box...) return its error and
+    // leave the session unchanged.
+    Status setSpaceParams(const NrcSpaceParams& params);
 
     // Inspection
     [[nodiscard]] const cynnl::vk::VkNetwork& network() const noexcept;
